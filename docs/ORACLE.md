@@ -120,6 +120,25 @@ Two or more cartridge-range words in the same window cancel that. The frozen
 suite images are all larger than 256 KiB, so the heuristic never fires there;
 probe ROMs must keep EWRAM literals out of the window (or exceed 256 KiB).
 
+## Instruction set edges
+
+**Read** in the pinned decoder (`emitter-arm.h`, `decoder-thumb.c`) and the
+trap handlers (`isa-arm.c`, `gba.c`) to settle behavior the probes do not
+reach:
+
+- ARM bits 27-25 = 000 split on bits 7 and 4: bit 4 clear or bit 7 clear is
+  data processing (register shifts included); both set means multiply
+  (bits 6-5 clear, bits 11-8 = 1001), swap (bits 11-8 clear, bit 24 set) or a
+  halfword transfer. The remaining patterns in that space raise an undefined
+  instruction trap.
+- Coprocessor loads, stores and register transfers (bits 27-25 = 110, and
+  111 with bit 24 clear) only log in the oracle: they execute as no-ops.
+- Thumb `0xDE00-0xDEFF` and `0xE800-0xEFFF` raise undefined; `0xDF00` is SWI.
+- Exception entry (IRQ, SWI, undefined) charges the pipeline refill
+  (`2 + nonseq + seq` waits) like any branch.
+- Shift carries: `LSL #n` carries bit 32-n of the input, `LSR #0` and
+  `ASR #0` are 32-bit shifts, `ROR #0` is RRX.
+
 ## Probe authoring rules
 
 Learned from failed probes; each one cost an afternoon:

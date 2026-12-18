@@ -99,6 +99,8 @@ pub const IWRAM_SIZE: usize = 1 << 15;
 pub const PALETTE_SIZE: usize = 1 << 10;
 pub const VRAM_SIZE: usize = 96 << 10;
 pub const OAM_SIZE: usize = 1 << 10;
+/// Largest cartridge SRAM: 64 KiB.
+pub const SRAM_SIZE: usize = 1 << 16;
 pub const BIOS_SIZE: usize = 1 << 14;
 
 impl Memory {
@@ -119,7 +121,8 @@ impl Memory {
             oam: vec![0; OAM_SIZE],
             rom,
             rom_mask,
-            save: Vec::new(),
+            // Cartridge SRAM starts zeroed, as the reference's does.
+            save: vec![0; SRAM_SIZE],
             wait: WaitStates::new(),
             prefetch: false,
         }

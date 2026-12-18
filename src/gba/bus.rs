@@ -28,7 +28,7 @@ pub const OAM_SIZE: u32 = 0x400;
 /// Size of each cartridge wait-state mirror: 32 MiB.
 pub const CART_MIRROR_SIZE: u32 = 0x200_0000;
 /// Largest cartridge SRAM: 64 KiB.
-pub const SRAM_SIZE: u32 = 0x1_0000;
+pub const SRAM_SIZE: u32 = crate::memory::SRAM_SIZE as u32;
 const REGION_INVALID: u8 = 0xFF;
 const DEAD_BEEF: u32 = 0xDEAD_BEEF;
 
@@ -175,7 +175,14 @@ impl System {
         if region < 14 {
             address &= !3;
         }
-        let mut wait = i64::from(self.mem.wait.seq32[region] - self.mem.wait.nonseq32[region]);
+        // The first element pays sequential rather than non-sequential waits;
+        // an unmapped region has none.
+        let waits = self.mem.wait;
+        let mut wait = if region < 16 {
+            i64::from(waits.seq32[region]) - i64::from(waits.nonseq32[region])
+        } else {
+            0
+        };
         if list == 0 {
             if mode.load {
                 let value = self.read32(cpu, address);
@@ -336,6 +343,16 @@ impl System {
         } else {
             (wait.nonseq32[region], wait.seq32[region])
         }
+    }
+
+    /// Non-sequential and sequential fetch waits of the code region for the
+    /// current instruction width; an unmapped region has none.
+    pub fn code_waits(&self, cpu: &Cpu) -> (i64, i64) {
+        if cpu.active_region >= 16 {
+            return (0, 0);
+        }
+        let (nonseq, seq) = self.fetch_waits(cpu);
+        (i64::from(nonseq), i64::from(seq))
     }
 
     fn finish_load(&mut self, cpu: &Cpu, address: u32, wait: i64, cycles: &mut i64) {

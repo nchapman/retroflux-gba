@@ -53,6 +53,7 @@ const SP_SYSTEM: u32 = 0x0300_7F00;
 const SP_IRQ: u32 = 0x0300_7FA0;
 const SP_SUPERVISOR: u32 = 0x0300_7FE0;
 
+const BASE_UNDEFINED: u32 = 0x04;
 const BASE_SWI: u32 = 0x08;
 const BASE_IRQ: u32 = 0x18;
 
@@ -216,14 +217,21 @@ impl Cpu {
         self.write_pc(sys, address);
     }
 
+    /// The pipeline refill at the vector costs the branch cycles directly.
     fn raise_exception(&mut self, sys: &mut System, vector: u32, link: u32, mode: u32) {
         let cpsr = self.cpsr;
         self.set_privilege_mode(mode);
         self.r[LR] = link;
         self.set_execution_mode(false);
-        self.write_pc(sys, vector);
+        self.cycles += self.write_pc(sys, vector);
         self.spsr = cpsr;
         self.cpsr |= PSR_I;
+    }
+
+    /// Take an undefined-instruction trap; the handler resumes at `lr`.
+    pub fn raise_undefined(&mut self, sys: &mut System) {
+        let link = self.r[PC].wrapping_sub(self.width());
+        self.raise_exception(sys, BASE_UNDEFINED, link, MODE_UNDEFINED);
     }
 
     /// Take an IRQ if the I flag is clear. The handler resumes after the

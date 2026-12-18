@@ -15,15 +15,16 @@ use super::{Cpu, FLAG_C, LR, PC, SP, advance_pipeline, opcode};
 use crate::gba::{Block, System};
 
 fn prefetch_cycles(sys: &System, cpu: &Cpu) -> i64 {
-    1 + i64::from(sys.mem.wait.seq16[cpu.active_region as usize])
+    1 + sys.code_waits(cpu).1
 }
 
 fn region_adjust(sys: &System, cpu: &Cpu) -> i64 {
-    let region = cpu.active_region as usize;
-    i64::from(sys.mem.wait.nonseq16[region] - sys.mem.wait.seq16[region])
+    let (nonseq, seq) = sys.code_waits(cpu);
+    nonseq - seq
 }
 
-fn sign_extend_11(value: u32) -> i32 {
+/// Sign-extended 11-bit branch field, as a byte displacement (halfwords × 2).
+fn branch_offset(value: u32) -> i32 {
     (value << 21) as i32 >> 20
 }
 
@@ -44,15 +45,23 @@ pub fn step(cpu: &mut Cpu, sys: &mut System) {
         3 => load_store_immediate(cpu, sys, opcode, &mut cycles),
         4 => halfword_or_stack(cpu, sys, opcode, &mut cycles),
         5 => {
-            if opcode & 0x0800 == 0 {
+            if opcode & 0x1000 == 0 {
                 load_address(cpu, opcode);
             } else {
                 misc(cpu, sys, opcode, &mut cycles);
             }
         }
         6 => block_transfer(cpu, sys, opcode, &mut cycles),
-        7 => conditional(cpu, sys, opcode, &mut cycles),
-        _ => long_branch(cpu, sys, opcode, &mut cycles),
+        7 => match opcode >> 12 {
+            0xF => long_branch(cpu, sys, opcode, &mut cycles),
+            0xE => {
+                let offset = branch_offset(opcode & 0x7FF) as u32;
+                cycles += cpu.write_pc(sys, cpu.r[PC].wrapping_add(offset));
+            }
+            _ => conditional(cpu, sys, (opcode >> 8 & 0xF) as u8, opcode, &mut cycles),
+        },
+        // Unreachable: the opcode is masked to 16 bits.
+        _ => {}
     }
     cpu.cycles += cycles;
 }
@@ -72,10 +81,12 @@ fn shift_or_add_sub(cpu: &mut Cpu, opcode: u32, cycles: &mut i64, _sys: &mut Sys
         2 => shift_asr(value, amount),
         _ => return add_sub_3bit(cpu, opcode),
     };
-    let carry = if amount == 0 && opcode >> 11 & 3 == 0 {
-        cpu.cpsr & FLAG_C >> 29
-    } else {
-        carry
+    let kind = opcode >> 11 & 3;
+    let (result, carry) = match kind {
+        0 if amount == 0 => (value, cpu.cpsr & FLAG_C >> 29),
+        // LSR #0 is a 32-bit shift: zero result, carry from bit 31.
+        1 if amount == 0 => (0, value >> 31),
+        _ => (result, carry),
     };
     logical_flags(cpu, result, carry);
     cpu.r[rd] = result;
@@ -340,26 +351,51 @@ fn load_address(cpu: &mut Cpu, opcode: u32) {
 }
 
 fn misc(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
-    let list = opcode & 0xFF;
-    match opcode >> 6 & 0x3F {
-        0x2C0 | 0x2C1 => cpu.r[SP] = cpu.r[SP].wrapping_add(list << 2),
-        0x2C2 | 0x2C3 => cpu.r[SP] = cpu.r[SP].wrapping_sub(list << 2),
+    match opcode >> 6 {
+        // 7-bit immediate, scaled to a word count.
+        0x2C0 | 0x2C1 => cpu.r[SP] = cpu.r[SP].wrapping_add((opcode & 0x7F) << 2),
+        0x2C2 | 0x2C3 => cpu.r[SP] = cpu.r[SP].wrapping_sub((opcode & 0x7F) << 2),
+        0x2C8 | 0x2C9 | 0x2CA | 0x2CB | 0x2E8 | 0x2E9 | 0x2EB => {
+            extend_reverse(cpu, opcode, opcode >> 6)
+        }
         0x2D0 | 0x2D4 => push_pop(
             cpu,
             sys,
-            (list as u16) | if opcode & 0x0100 != 0 { 1 << LR } else { 0 },
+            (opcode & 0xFF) as u16 | if opcode & 0x0100 != 0 { 1 << LR } else { 0 },
             Block::PUSH,
             cycles,
         ),
         0x2F0 | 0x2F4 => push_pop(
             cpu,
             sys,
-            (list as u16) | if opcode & 0x0100 != 0 { 1 << PC } else { 0 },
+            (opcode & 0xFF) as u16 | if opcode & 0x0100 != 0 { 1 << PC } else { 0 },
             Block::POP,
             cycles,
         ),
         _ => {}
     }
+}
+
+/// Sign/zero extensions and byte reversals (0xB2xx, 0xBAxx), selected by
+/// `opcode >> 6` (0x2C8-0x2CB, 0x2E8, 0x2E9, 0x2EB).
+fn extend_reverse(cpu: &mut Cpu, opcode: u32, kind: u32) {
+    let value = cpu.r[(opcode >> 3 & 7) as usize];
+    let result = match kind {
+        0x2C8 => i32::from(value as u16 as i16) as u32,
+        0x2C9 => i32::from(value as i8) as u32,
+        0x2CA => u32::from(value as u16),
+        0x2CB => u32::from(value as u8),
+        0x2E8 => value.swap_bytes(),
+        0x2E9 => {
+            let swap_halves = |half: u32| (half & 0xFF) << 8 | half >> 8 & 0xFF;
+            swap_halves(value) | swap_halves(value >> 16) << 16
+        }
+        _ => {
+            let swapped = (value & 0xFF) << 8 | value >> 8 & 0xFF;
+            i32::from(swapped as u16 as i16) as u32
+        }
+    };
+    cpu.r[(opcode & 7) as usize] = result;
 }
 
 fn push_pop(cpu: &mut Cpu, sys: &mut System, list: u16, mode: Block, cycles: &mut i64) {
@@ -392,24 +428,25 @@ fn block_transfer(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64
     }
 }
 
-fn conditional(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
-    let condition = (opcode >> 8 & 0xF) as u8;
-    if condition == 0xF {
-        cpu.raise_swi(sys);
-    } else if condition != 0xE && cpu.condition(condition) {
-        let offset = (opcode as u8 as i8 as i32) << 1;
-        *cycles += cpu.write_pc(sys, cpu.r[PC].wrapping_add(offset as u32));
+/// Conditional branch, software interrupt (0xDF) or an undefined 0xDE.
+fn conditional(cpu: &mut Cpu, sys: &mut System, condition: u8, opcode: u32, cycles: &mut i64) {
+    let offset = (opcode as u8 as i8 as i32) << 1;
+    match condition {
+        0xF => cpu.raise_swi(sys),
+        0xE => cpu.raise_undefined(sys),
+        _ if cpu.condition(condition) => {
+            *cycles += cpu.write_pc(sys, cpu.r[PC].wrapping_add(offset as u32))
+        }
+        _ => {}
     }
 }
 
+/// Long branch: the prefix (0xF000-0xF7FF) scales its 11-bit field to 4096
+/// into LR; the suffix (0xF800-0xFFFF) adds the low half of the target.
 fn long_branch(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
     if opcode & 0x0800 == 0 {
-        let offset = sign_extend_11(opcode & 0x7FF) as u32;
-        if opcode & 0x1000 == 0 {
-            *cycles += cpu.write_pc(sys, cpu.r[PC].wrapping_add(offset));
-        } else {
-            cpu.r[LR] = cpu.r[PC].wrapping_add(offset << 11);
-        }
+        let offset = branch_offset(opcode & 0x7FF) as u32;
+        cpu.r[LR] = cpu.r[PC].wrapping_add(offset << 11);
         return;
     }
     let target = cpu.r[LR].wrapping_add((opcode & 0x7FF) << 1);

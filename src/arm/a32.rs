@@ -21,13 +21,13 @@ const PSR_CONTROL: u32 = PSR_STATE | PSR_MODE;
 
 /// Sequential fetch wait of the code region for the current state.
 fn prefetch_cycles(sys: &System, cpu: &Cpu) -> i64 {
-    1 + i64::from(sys.mem.wait.seq32[cpu.active_region as usize])
+    1 + sys.code_waits(cpu).1
 }
 
 /// Non-sequential minus sequential fetch wait of the code region.
 fn region_adjust(sys: &System, cpu: &Cpu) -> i64 {
-    let region = cpu.active_region as usize;
-    i64::from(sys.mem.wait.nonseq32[region] - sys.mem.wait.seq32[region])
+    let (nonseq, seq) = sys.code_waits(cpu);
+    nonseq - seq
 }
 
 /// Prefetch-buffer stall for `wait` internal cycles of a multiply.
@@ -46,14 +46,20 @@ pub fn step(cpu: &mut Cpu, sys: &mut System) {
     }
     let mut cycles = prefetch_cycles(sys, cpu);
     match opcode >> 25 & 7 {
-        0 if opcode & 0x10 == 0 => data_processing(cpu, sys, opcode, &mut cycles),
-        0 if opcode & 0x60 == 0 => multiply_group(cpu, sys, opcode, &mut cycles),
-        0 if opcode & 0x80 != 0 => halfword_transfer(cpu, sys, opcode, &mut cycles),
-        0 => {}
+        // Bits 7 and 4 both set leave the data-processing space: multiplies
+        // (bits 6-5 clear, bits 11-8 = 1001), swaps (bits 11-8 clear) and
+        // halfword transfers (bits 6-5 nonzero).
+        0 if opcode & 0x10 == 0 || opcode & 0x80 == 0 => {
+            data_processing(cpu, sys, opcode, &mut cycles)
+        }
+        0 if is_multiply(opcode) => multiply_group(cpu, sys, opcode, &mut cycles),
+        0 if opcode & 0x60 == 0 => cpu.raise_undefined(sys),
+        0 => halfword_transfer(cpu, sys, opcode, &mut cycles),
         1 => data_processing(cpu, sys, opcode, &mut cycles),
         2 | 3 => load_store(cpu, sys, opcode, &mut cycles),
         4 => block_transfer(cpu, sys, opcode, &mut cycles),
         5 => branch(cpu, sys, opcode, &mut cycles),
+        // Coprocessor loads, stores and register transfers have no effect.
         6 => {}
         _ if opcode & 0x0100_0000 != 0 => cpu.raise_swi(sys),
         _ => {}
@@ -61,16 +67,22 @@ pub fn step(cpu: &mut Cpu, sys: &mut System) {
     cpu.cycles += cycles;
 }
 
+/// Multiply, multiply-long and swap encodings: bits 7-4 = 1001 with bits 6-5
+/// clear, plus either bits 11-8 = 1001 (multiply, bit 23 set for the long
+/// forms) or bits 11-8 clear and bit 24 set (swap).
+fn is_multiply(opcode: u32) -> bool {
+    const MULTIPLY: u32 = 0x0F80_00F0;
+    matches!(opcode & MULTIPLY, 0x0000_0090 | 0x0080_0090)
+        || matches!(opcode & 0x0FD0_0FF0, 0x0100_0090 | 0x0140_0090)
+}
+
 /// Bits 7-4 = 1001 with bits 6-5 clear: long multiply, multiply or swap.
 fn multiply_group(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
-    if opcode & 0x80 == 0 {
-        return;
-    }
     if opcode & 0x0F80_00F0 == 0x0080_0090 {
         multiply_long(cpu, sys, opcode, cycles);
-    } else if opcode & 0x0FB0_0FF0 == 0x0100_0090 {
+    } else if opcode & 0x0100_0000 != 0 {
         swap(cpu, sys, opcode, cycles);
-    } else if opcode & 0x0FC0_00F0 == 0x0000_0090 {
+    } else {
         multiply(cpu, sys, opcode, cycles);
     }
 }
@@ -83,6 +95,10 @@ fn is_psr_transfer(opcode: u32) -> bool {
 }
 
 fn data_processing(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
+    if opcode & 0x0FFF_FFF0 == 0x012F_FF10 {
+        *cycles += bx(cpu, sys, cpu.r[(opcode & 0xF) as usize]);
+        return;
+    }
     if is_psr_transfer(opcode) {
         psr_transfer(cpu, sys, opcode);
         return;
@@ -93,7 +109,6 @@ fn data_processing(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i6
     }
     let rd = (opcode >> 12 & 0xF) as usize;
     let rn = (opcode >> 16 & 0xF) as usize;
-    let set_flags = opcode & 0x10_0000 != 0;
     let carry_in = cpu.cpsr >> 29 & 1;
     let (operand, shifter_carry) = arm_shifted_operand(cpu, opcode, carry_in);
     let mut n = cpu.r[rn];
@@ -101,6 +116,8 @@ fn data_processing(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i6
         n = n.wrapping_add(4);
     }
     let kind = opcode >> 21 & 0xF;
+    // Test operations set flags without an S bit.
+    let set_flags = opcode & 0x10_0000 != 0 || matches!(kind, 0x8..=0xB);
     let (result, flags) = alu(kind, n, operand, carry_in);
     if set_flags {
         if rd == PC && has_spsr(cpu) {
@@ -131,7 +148,6 @@ enum Flags {
     AddCarry,
     SubCarry,
     ReverseSubCarry,
-    Test,
 }
 
 fn alu(kind: u32, n: u32, operand: u32, carry_in: u32) -> (u32, Flags) {
@@ -154,10 +170,10 @@ fn alu(kind: u32, n: u32, operand: u32, carry_in: u32) -> (u32, Flags) {
             operand.wrapping_sub(n).wrapping_sub(borrow_in),
             Flags::ReverseSubCarry,
         ),
-        0x8 => (n & operand, Flags::Test),
-        0x9 => (n ^ operand, Flags::Test),
-        0xA => (n.wrapping_sub(operand), Flags::Test),
-        0xB => (operand.wrapping_sub(n), Flags::Test),
+        0x8 => (n & operand, Flags::Logical),
+        0x9 => (n ^ operand, Flags::Logical),
+        0xA => (n.wrapping_sub(operand), Flags::Sub),
+        0xB => (operand.wrapping_sub(n), Flags::ReverseSub),
         0xC => (n | operand, Flags::Logical),
         0xD => (operand, Flags::Logical),
         0xE => (n & !operand, Flags::Logical),
@@ -182,7 +198,6 @@ fn apply_flags(
         Flags::AddCarry => addition_carry_flags(cpu, n, operand, carry_in, result),
         Flags::SubCarry => subtraction_carry_flags(cpu, n, operand, 1 - carry_in, result),
         Flags::ReverseSubCarry => subtraction_carry_flags(cpu, operand, n, 1 - carry_in, result),
-        Flags::Test => set_nz(cpu, result),
     }
 }
 
@@ -457,11 +472,6 @@ fn swap(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
 }
 
 fn branch(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
-    if opcode & 0x0FFF_FFF0 == 0x012F_FF10 {
-        let operand = cpu.r[(opcode & 0xF) as usize];
-        *cycles += bx(cpu, sys, operand);
-        return;
-    }
     if opcode & 0x0100_0000 != 0 {
         cpu.r[LR] = cpu.r[PC].wrapping_sub(4);
     }

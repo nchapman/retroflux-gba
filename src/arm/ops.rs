@@ -81,7 +81,7 @@ fn v_subtraction(m: u32, n: u32, d: u32) -> u32 {
 pub fn shift_lsl(value: u32, shift: u32) -> (u32, u32) {
     match shift {
         0 => (value, 0),
-        1..=31 => (value << shift, (value >> (31 - shift)) & 1),
+        1..=31 => (value << shift, (value >> (32 - shift)) & 1),
         32 => (0, value & 1),
         _ => (0, 0),
     }
@@ -262,7 +262,10 @@ mod tests {
 
     #[test]
     fn shifts_handle_amounts_at_and_above_32() {
-        assert_eq!(shift_lsl(0x8000_0001, 31), (0x8000_0000, 1));
+        // The carry is the last bit shifted out: bit 32 - n of the input.
+        assert_eq!(shift_lsl(0x8000_0001, 31), (0x8000_0000, 0));
+        assert_eq!(shift_lsl(0x8000_0000, 1), (0, 1));
+        assert_eq!(shift_lsl(0x4000_0000, 1), (0x8000_0000, 0));
         assert_eq!(shift_lsl(0x8000_0001, 32), (0, 1));
         assert_eq!(shift_lsl(1, 33), (0, 0));
         assert_eq!(shift_lsr(0x8000_0000, 32), (0, 1));
