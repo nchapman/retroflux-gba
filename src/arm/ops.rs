@@ -153,6 +153,7 @@ pub fn arm_immediate(opcode: u32) -> u32 {
 }
 
 /// ARM shifter operand with its carry-out. `carry_in` is the current C flag.
+#[inline(always)]
 pub fn arm_shifted_operand(cpu: &Cpu, opcode: u32, carry_in: u32) -> (u32, u32) {
     if opcode & 0x0200_0000 != 0 {
         return arm_immediate_operand(opcode, carry_in);

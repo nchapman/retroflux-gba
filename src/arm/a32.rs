@@ -36,6 +36,7 @@ fn multiply_stall(sys: &mut System, cpu: &Cpu, wait: i64) -> i64 {
 }
 
 /// Execute one ARM instruction.
+#[inline(always)]
 pub fn step(cpu: &mut Cpu, sys: &mut System) {
     let opcode = opcode(cpu);
     advance_pipeline(cpu, sys);
@@ -94,6 +95,7 @@ fn is_psr_transfer(opcode: u32) -> bool {
         || opcode & 0x0FB0_F000 == 0x0320_F000
 }
 
+#[inline(always)]
 fn data_processing(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
     if opcode & 0x0FFF_FFF0 == 0x012F_FF10 {
         *cycles += bx(cpu, sys, cpu.r[(opcode & 0xF) as usize]);
@@ -150,6 +152,7 @@ enum Flags {
     ReverseSubCarry,
 }
 
+#[inline(always)]
 fn alu(kind: u32, n: u32, operand: u32, carry_in: u32) -> (u32, Flags) {
     let borrow_in = 1 - carry_in;
     match kind {
@@ -181,6 +184,7 @@ fn alu(kind: u32, n: u32, operand: u32, carry_in: u32) -> (u32, Flags) {
     }
 }
 
+#[inline(always)]
 fn apply_flags(
     cpu: &mut Cpu,
     flags: Flags,

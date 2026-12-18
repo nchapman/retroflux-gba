@@ -2,6 +2,12 @@
 members = ["libretro"]
 resolver = "3"
 
+# Keep the hot instruction, bus and event paths visible to the optimizer
+# across the native SDK and libretro boundary.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 [workspace.dependencies]
 retroflux-libretro-export = { git = "https://github.com/nchapman/retroflux.git", rev = "e80aacb6fea08b72042d3a9702f03b9db8f9b959" }
 retroflux-sdk = { git = "https://github.com/nchapman/retroflux.git", rev = "e80aacb6fea08b72042d3a9702f03b9db8f9b959" }

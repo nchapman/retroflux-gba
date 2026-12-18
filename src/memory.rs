@@ -151,11 +151,20 @@ impl Memory {
 
 // The bus handles region-specific mirrors. Physical storage isn't always
 // a power of two (VRAM is 96 KiB), so don't re-mask in-range offsets.
+#[inline(always)]
 fn read_bytes<const N: usize>(mem: &[u8], address: u32) -> [u8; N] {
     let at = address as usize;
     if let Some(bytes) = mem.get(at..).and_then(|tail| tail.first_chunk()) {
         return *bytes;
     }
+    mirrored_read(mem, at)
+}
+
+// A Thumb fetch at the end of a RAM bank can straddle the mirror.
+// Keep modulo operations out of the instruction decoder's hot path.
+#[cold]
+#[inline(never)]
+fn mirrored_read<const N: usize>(mem: &[u8], at: usize) -> [u8; N] {
     std::array::from_fn(|i| mem[at.wrapping_add(i) % mem.len()])
 }
 
@@ -173,10 +182,12 @@ fn write_bytes(mem: &mut [u8], address: u32, bytes: &[u8]) {
     }
 }
 
+#[inline(always)]
 pub fn read_u16(mem: &[u8], address: u32) -> u16 {
     u16::from_le_bytes(read_bytes(mem, address))
 }
 
+#[inline(always)]
 pub fn read_u32(mem: &[u8], address: u32) -> u32 {
     u32::from_le_bytes(read_bytes(mem, address))
 }

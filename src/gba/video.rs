@@ -5,6 +5,7 @@
 //! scanline is rendered when its HBlank starts, from the register state at
 //! that moment. Frames end when VCOUNT reaches 160 at the start of HDraw.
 
+mod cache;
 mod layers;
 
 use super::{System, dma, io};
@@ -67,6 +68,7 @@ pub struct Renderer {
     /// Row being composed during HBlank.
     row: Vec<u16>,
     sprites: Vec<layers::Sprite>,
+    object_rows: layers::ObjectRows,
     /// BG2 signed 20.8 reference point. Reload from BG2X/BG2Y at frame
     /// end and on register writes.
     pub sx: i32,
@@ -96,6 +98,7 @@ pub struct Renderer {
     // Only the all-zero register image can alias those initial white rows.
     nonzero_registers: u64,
     reset_rows: [u64; 3],
+    cache: cache::RowCache,
 }
 
 impl Video {
@@ -185,17 +188,35 @@ impl Video {
 
     fn draw_scanline(&mut self, sys: &System) {
         let y = self.vcount as usize;
-        if self.renderer.reuse_reset_row(y, sys.reg(io::DISPCNT)) {
+        let renderer = &mut self.renderer;
+        if y == 0 {
+            renderer.cache.begin_frame(&sys.mem);
+        }
+        let dispcnt = sys.reg(io::DISPCNT);
+        if renderer.reuse_reset_row(y, dispcnt) {
             return;
         }
-        let row = self.renderer.scanline(sys, y);
-        let start = y * super::WIDTH;
-        self.output[start..start + super::WIDTH].copy_from_slice(row);
+        let mode = dispcnt & 7;
+        let key = cache::RowKey::new(sys, renderer);
+        if !renderer.cache.hit(y, key) {
+            if dispcnt & 0x80 != 0 {
+                renderer.forced_blank();
+            } else {
+                renderer.compose_line(sys, y, mode);
+            }
+            let start = y * super::WIDTH;
+            self.output[start..start + super::WIDTH].copy_from_slice(&renderer.row);
+        }
+        if dispcnt & 0x80 == 0 {
+            renderer.advance_line(mode);
+        }
     }
 }
 
 /// Fire the due video event, `late` cycles after its scheduled time.
 pub fn tick(sys: &mut System, late: i64) {
+    // Callers stepping individual lines can edit raw memory between ticks.
+    sys.video.renderer.cache.invalidate();
     tick_after(sys, late, 0);
 }
 
@@ -222,6 +243,7 @@ impl Renderer {
         Self {
             row: vec![0; super::WIDTH],
             sprites: vec![layers::Sprite::default(); super::WIDTH],
+            object_rows: layers::ObjectRows::default(),
             sx: 0,
             sy: 0,
             refx: 0,
@@ -234,6 +256,7 @@ impl Renderer {
             next_y: 0,
             nonzero_registers: 0,
             reset_rows: [0; 3],
+            cache: cache::RowCache::new(),
         }
     }
 
@@ -332,13 +355,20 @@ impl Renderer {
         }
     }
 
-    /// Compose line `y` from the current register state and advance the
-    /// BG2 reference point. Forced-blank lines skip both.
+    /// VBlank writes are compared in bulk at line zero. During active
+    /// display a changed byte can affect the very next scanline.
+    pub(super) fn memory_changed(&mut self) {
+        if self.next_y != 0 {
+            self.cache.invalidate();
+        }
+    }
+
     pub(super) fn store(&mut self, memory: &mut [u8], offset: usize, value: &[u8]) {
         let target = &mut memory[offset..offset + value.len()];
         if target != value {
             target.copy_from_slice(value);
             self.reset_rows = [0; 3];
+            self.memory_changed();
         }
     }
 
@@ -356,14 +386,9 @@ impl Renderer {
         false
     }
 
-    fn scanline(&mut self, sys: &System, y: usize) -> &[u16] {
-        let dispcnt = sys.reg(io::DISPCNT);
-        if dispcnt & 0x80 != 0 {
-            self.forced_blank();
-            return &self.row;
-        }
-        let mode = dispcnt & 7;
-        self.compose_line(sys, y, mode);
+    // Reusing the previous pixels must not freeze the affine reference
+    // point or the background enable pipeline.
+    fn advance_line(&mut self, mode: u16) {
         if mode != 0 && self.enabled[2] == ENABLED_MAX {
             self.sx += self.dmx;
             self.sy += self.dmy;
@@ -373,7 +398,6 @@ impl Renderer {
                 *enabled += 1;
             }
         }
-        &self.row
     }
 
     fn forced_blank(&mut self) {

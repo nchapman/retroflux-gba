@@ -1,4 +1,6 @@
 //! Tile lookup and per-pixel composition for tiled backgrounds and OBJ.
+mod tiled;
+
 use super::{ENABLED_MAX, Renderer, System, color565, io};
 use crate::gba::WIDTH;
 
@@ -73,15 +75,12 @@ fn text(sys: &System, bg: u32, x: usize, y: usize, span_start: usize) -> Option<
 }
 
 /// BG2 in mode 1 has a flat byte map, 8-bit texels and a square extent.
-fn affine(sys: &System, sx: i32, sy: i32, screen_x: usize, phase: &mut usize) -> Option<Pixel> {
+fn affine_index(sys: &System, sx: i32, sy: i32) -> Option<u8> {
     let ctrl = sys.reg(0x0c);
     let side = 128_usize << (ctrl >> 14);
     let x = (sx >> 8) as usize;
     let y = (sy >> 8) as usize;
     if ctrl & 0x2000 == 0 && (x >= side || y >= side) {
-        // Only an in-bounds sample starts a mosaic block, even if its
-        // texel is transparent. Retry clipped samples at the next pixel.
-        *phase = screen_x + 1;
         return None;
     }
     let (x, y) = (x % side, y % side);
@@ -90,9 +89,19 @@ fn affine(sys: &System, sx: i32, sy: i32, screen_x: usize, phase: &mut usize) ->
     let tile = usize::from(sys.mem.vram[offset & 0xffff]);
     let base = usize::from(ctrl >> 2 & 3) * 0x4000;
     let at = base + tile * 64 + y % 8 * 8 + x % 8;
-    let index = usize::from(sys.mem.vram[at & 0xffff]);
+    Some(sys.mem.vram[at & 0xffff])
+}
+
+fn affine(sys: &System, sx: i32, sy: i32, screen_x: usize, phase: &mut usize) -> Option<Pixel> {
+    // Only an in-bounds sample starts a mosaic block, even if its
+    // texel is transparent. Retry clipped samples at the next pixel.
+    let Some(index) = affine_index(sys, sx, sy) else {
+        *phase = screen_x + 1;
+        return None;
+    };
+    let ctrl = sys.reg(0x0c);
     (index != 0).then(|| Pixel {
-        color: half(&sys.mem.palette, index * 2),
+        color: half(&sys.mem.palette, usize::from(index) * 2),
         layer: 4,
         order: (ctrl & 3) * 8 + 3,
         translucent: false,
@@ -205,28 +214,63 @@ fn matrix(oam: &[u8], attr1: u16) -> [i32; 4] {
     std::array::from_fn(|i| i32::from(half(oam, base + i * 8 + 6) as i16))
 }
 
-fn objects(sys: &System, y: usize, row: &mut [Sprite]) {
+/// Screen rows covered by each OBJ. Rebuild only when OAM changes; most
+/// sprites intersect a small fraction of the 160 visible scanlines.
+#[derive(Default)]
+pub(super) struct ObjectRows {
+    oam: Vec<u8>,
+    masks: Vec<u128>,
+}
+
+impl ObjectRows {
+    fn covering(&mut self, oam: &[u8], y: usize) -> u128 {
+        if self.oam != oam {
+            self.oam.clear();
+            self.oam.extend_from_slice(oam);
+            self.masks.resize(256, 0);
+            self.masks.fill(0);
+            for (index, object) in oam.as_chunks::<8>().0.iter().enumerate() {
+                let a = half(object, 0);
+                if a & 0x300 == 0x200 || a >> 14 == 3 || a >> 10 & 3 == 3 {
+                    continue;
+                }
+                let b = half(object, 2);
+                let (_, h) = SIZES[usize::from(a >> 14)][usize::from(b >> 14)];
+                let height = h << usize::from(a & 0x200 != 0);
+                let start = usize::from(a & 255);
+                for line in start..start + height {
+                    self.masks[line & 255] |= 1 << index;
+                }
+            }
+        }
+        self.masks[y]
+    }
+}
+
+/// Return whether a translucent OBJ can force blending on this line.
+fn objects(sys: &System, y: usize, row: &mut [Sprite], objects: &mut ObjectRows) -> bool {
     row.fill(Sprite::default());
     let display = sys.reg(io::DISPCNT);
     if display & 0x1000 == 0 {
-        return;
+        return false;
     }
-    for object in sys.mem.oam.as_chunks::<8>().0 {
+    let mut translucent = false;
+    let mut visible = objects.covering(&sys.mem.oam, y);
+    while visible != 0 {
+        // Consume in OAM order to preserve ties and transparent promotions.
+        let index = visible.trailing_zeros() as usize;
+        visible &= visible - 1;
+        let object = &sys.mem.oam[index * 8..][..8];
         let a = half(object, 0);
         let b = half(object, 2);
         let c = half(object, 4);
         let mode = a >> 10 & 3;
-        if a & 0x300 == 0x200 || a >> 14 == 3 || mode == 3 {
-            continue;
-        }
+        translucent |= mode == 1;
         let (w, h) = SIZES[usize::from(a >> 14)][usize::from(b >> 14)];
         let transform = (a & 0x100 != 0).then(|| matrix(&sys.mem.oam, b));
         let double = usize::from(a & 0x200 != 0);
         let (width, height) = (w << double, h << double);
         let line = y.wrapping_sub(usize::from(a & 255)) & 255;
-        if line >= height {
-            continue;
-        }
         let wide = a & 0x2000 != 0;
         let units = if wide { 2 } else { 1 };
         let stride = if display & 64 != 0 { w / 8 * units } else { 32 };
@@ -246,8 +290,14 @@ fn objects(sys: &System, y: usize, row: &mut [Sprite]) {
         // remains visible to the right edge of its screen-aligned block.
         let left = i32::from((b << 7) as i16 >> 7);
         let right = (left + width as i32).max(0) as usize;
+        let start = left.max(0) as usize;
+        let attr = ObjectPixel {
+            order,
+            mode,
+            display,
+        };
         let end = right.next_multiple_of(block).min(WIDTH);
-        for x in left.max(0) as usize..end {
+        for x in start..end {
             let i = (x as i32 - left) as usize;
             let i = i.saturating_sub(x % block);
             let (col, line) = if let Some([pa, pb, pc, pd]) = transform {
@@ -268,32 +318,59 @@ fn objects(sys: &System, y: usize, row: &mut [Sprite]) {
             let tile = (base + line / 8 * stride + col / 8 * units) & 1023;
             let at = 0x10000 + tile * 32 + line % 8 * 4 * units;
             let index = tile_index(&sys.mem.vram, at, col % 8, wide, usize::from(c >> 12));
-            if mode == 2 {
-                row[x].window |= index != 0 && display & 0x8000 != 0;
-            } else if index == 0 {
-                // A transparent texel cannot supply color, but its priority
-                // can lift an earlier OBJ in front of a background or OBJ.
-                if let Some(old) = &mut row[x].pixel
-                    && order < old.order
-                {
-                    old.order = order;
-                    old.translucent = mode == 1;
-                }
-            } else if row[x].pixel.is_none_or(|old| old.order > order) {
-                row[x].pixel = Some(Pixel {
-                    color: half(&sys.mem.palette, 512 + index * 2),
-                    layer: OBJ,
-                    order,
-                    translucent: mode == 1,
-                });
+            attr.draw(&mut row[x], index, &sys.mem.palette);
+        }
+    }
+    translucent
+}
+
+struct ObjectPixel {
+    order: u16,
+    mode: u16,
+    display: u16,
+}
+
+impl ObjectPixel {
+    fn draw(&self, dst: &mut Sprite, index: usize, palette: &[u8]) {
+        if self.mode == 2 {
+            dst.window |= index != 0 && self.display & 0x8000 != 0;
+        } else if index == 0 {
+            // A transparent texel cannot supply color, but its priority
+            // can lift an earlier OBJ in front of a background or OBJ.
+            if let Some(old) = &mut dst.pixel
+                && self.order < old.order
+            {
+                old.order = self.order;
+                old.translucent = self.mode == 1;
             }
+        } else if dst.pixel.is_none_or(|old| old.order > self.order) {
+            dst.pixel = Some(Pixel {
+                color: half(palette, 512 + index * 2),
+                layer: OBJ,
+                order: self.order,
+                translucent: self.mode == 1,
+            });
         }
     }
 }
 
 impl Renderer {
     pub(super) fn compose_line(&mut self, sys: &System, y: usize, mode: u16) {
-        objects(sys, y, &mut self.sprites);
+        let translucent = objects(sys, y, &mut self.sprites, &mut self.object_rows);
+        if mode <= 1 && !self.has_mosaic(sys, mode) {
+            self.compose_tiled(sys, y, mode, translucent);
+        } else {
+            self.compose_pixels(sys, y, mode);
+        }
+    }
+
+    fn has_mosaic(&self, sys: &System, mode: u16) -> bool {
+        sys.reg(0x4c) & 0xff != 0
+            && (0..4 - usize::from(mode))
+                .any(|bg| self.enabled[bg] == ENABLED_MAX && sys.reg(8 + bg as u32 * 2) & 0x40 != 0)
+    }
+
+    fn compose_pixels(&mut self, sys: &System, y: usize, mode: u16) {
         let backdrop = Pixel {
             color: half(&sys.mem.palette, 0),
             layer: BACKDROP,
@@ -363,6 +440,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tiled_rows_match_scalar_composition_across_scroll_windows_and_blends() {
+        let mut sys = System::new(Vec::new());
+        // Mixed flips, palette banks, transparent texels and map entries.
+        let mut seed = 23_u32;
+        for byte in sys.mem.vram.iter_mut().chain(&mut sys.mem.palette) {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            *byte = (seed >> 24) as u8;
+        }
+        let mut r = Renderer::new();
+        r.enabled.fill(ENABLED_MAX);
+        r.sx = -768;
+        r.sy = 512;
+        sys.set_reg(0x40, 0xa018);
+        sys.set_reg(0x44, 0x00a0);
+        sys.set_reg(0x48, 0x2b);
+        sys.set_reg(0x4a, 0x3f1d);
+        sys.set_reg(0x52, 0x080b);
+        sys.set_reg(0x54, 7);
+        for (i, sprite) in r.sprites.iter_mut().enumerate() {
+            sprite.window = i % 7 == 2;
+            sprite.pixel = (i % 3 != 0).then_some(Pixel {
+                layer: OBJ,
+                order: (i as u16 % 4) * 8,
+                color: 0x4210,
+                translucent: false,
+            });
+        }
+        for step in 0..256_u16 {
+            let mode = step >> 7;
+            sys.set_reg(0, mode | if step & 8 != 0 { 0xb000 } else { 0x1000 });
+            sys.set_reg(
+                0x50,
+                [0, 0x3f7f, 0x3fbf, 0x3fff, 0xe0, 0x3f00, 0xbf, 0xff][usize::from(step >> 4 & 7)],
+            );
+            for bg in 0..4_u16 {
+                let ctrl = [0xc100, 0x8284, 0x4008, 0x1f8c][usize::from(bg)];
+                sys.set_reg(8 + 2 * u32::from(bg), ctrl | ((bg + step) & 3));
+                sys.set_reg(0x10 + 4 * u32::from(bg), 247 + bg + step);
+                sys.set_reg(0x12 + 4 * u32::from(bg), 252 + bg);
+            }
+            let y = usize::from(step % 160);
+            let translucent = step & 4 == 0;
+            for (i, sprite) in r.sprites.iter_mut().enumerate() {
+                if let Some(p) = &mut sprite.pixel {
+                    p.translucent = translucent && i % 5 == 2;
+                }
+            }
+            r.compose_pixels(&sys, y, mode);
+            let expected = r.row.clone();
+            r.compose_tiled(&sys, y, mode, translucent);
+            assert_eq!(r.row, expected, "line {y}");
+        }
+    }
+
+    #[test]
     fn text_mosaic_samples_screen_blocks_before_scroll() {
         let mut sys = System::new(Vec::new());
         sys.set_reg(8, 0x1c0); // 8bpp, map at 0x800, mosaic enabled
@@ -417,6 +549,21 @@ mod tests {
     }
 
     #[test]
+    fn object_coverage_wraps_and_rebuilds_after_oam_changes() {
+        let mut rows = ObjectRows::default();
+        let mut oam = [0; 1024];
+        // The last OBJ starts just above the screen, with a double-size
+        // affine box. All other entries are regular 8x8 sprites at zero.
+        oam[1016..1018].copy_from_slice(&0x03fc_u16.to_le_bytes());
+        assert_eq!(rows.covering(&oam, 7), u128::MAX);
+        assert_eq!(rows.covering(&oam, 11), 1 << 127);
+        assert_eq!(rows.covering(&oam, 12), 0);
+        oam[1017] = 2; // disabled, not double size
+        assert_eq!(rows.covering(&oam, 7), u128::MAX >> 1);
+        assert_eq!(rows.covering(&oam, 11), 0);
+    }
+
+    #[test]
     fn object_mosaic_repeats_to_the_end_of_the_screen_block() {
         let mut sys = System::new(Vec::new());
         sys.set_reg(0, 0x1000);
@@ -426,7 +573,7 @@ mod tests {
         sys.mem.vram[0x10003] = 0x10;
         sys.mem.palette[514] = 7;
         let mut row = [Sprite::default(); WIDTH];
-        objects(&sys, 1, &mut row);
+        objects(&sys, 1, &mut row, &mut ObjectRows::default());
         let color = |x: usize| row[x].pixel.map(|p| p.color);
         assert_eq!(color(0), None);
         assert_eq!(color(3), Some(7));
@@ -451,7 +598,7 @@ mod tests {
         sys.mem.palette[514] = 7;
         sys.mem.palette[516] = 9;
         let mut row = [Sprite::default(); WIDTH];
-        objects(&sys, 0, &mut row);
+        objects(&sys, 0, &mut row, &mut ObjectRows::default());
         assert_eq!(row[0].pixel.map(|p| (p.color, p.order)), Some((7, 0)));
         assert_eq!(row[1].pixel.map(|p| (p.color, p.order)), Some((9, 0)));
     }

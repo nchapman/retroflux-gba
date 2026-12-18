@@ -325,6 +325,9 @@ fn register_ram_reset(cpu: &mut Cpu, sys: &mut System) {
         let kept = mem.iwram.len() - IWRAM_RESET_TAIL;
         mem.iwram[..kept].fill(0);
     }
+    if registers & 0x1c != 0 {
+        sys.video.renderer.memory_changed();
+    }
     if registers & 0x04 != 0 {
         mem.palette.fill(0);
     }

@@ -18,6 +18,7 @@ fn prefetch_cycles(sys: &System, cpu: &Cpu) -> i64 {
     1 + sys.code_waits(cpu).1
 }
 
+#[inline(always)]
 fn region_adjust(sys: &System, cpu: &Cpu) -> i64 {
     let (nonseq, seq) = sys.code_waits(cpu);
     nonseq - seq
@@ -29,7 +30,13 @@ fn branch_offset(value: u32) -> i32 {
 }
 
 /// Execute one Thumb instruction.
+#[inline(always)]
 pub fn step(cpu: &mut Cpu, sys: &mut System) {
+    run_step::<false>(cpu, sys);
+}
+
+#[inline(always)]
+pub(super) fn run_step<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System) {
     let opcode = opcode(cpu) & 0xFFFF;
     advance_pipeline(cpu, sys);
     let mut cycles = prefetch_cycles(sys, cpu);
@@ -52,7 +59,13 @@ pub fn step(cpu: &mut Cpu, sys: &mut System) {
             }
         }
         6 if opcode & 0x1000 != 0 => {
-            conditional(cpu, sys, (opcode >> 8 & 0xF) as u8, opcode, &mut cycles)
+            let condition = (opcode >> 8 & 0xF) as u8;
+            let taken = conditional(cpu, sys, condition, opcode, &mut cycles);
+            if FOLD && taken && opcode & 0x80 != 0 && is_load(cpu.prefetch[0]) {
+                cpu.cycles += cycles;
+                repeat_stable_wait(cpu, sys);
+                return;
+            }
         }
         6 => block_transfer(cpu, sys, opcode, &mut cycles),
         7 => match opcode >> 12 {
@@ -71,6 +84,7 @@ pub fn step(cpu: &mut Cpu, sys: &mut System) {
     cpu.cycles += cycles;
 }
 
+#[inline(always)]
 fn shift_or_add_sub(cpu: &mut Cpu, opcode: u32, cycles: &mut i64, _sys: &mut System) {
     let rd = (opcode & 7) as usize;
     let rm = (opcode >> 3 & 7) as usize;
@@ -118,6 +132,7 @@ fn add_sub_3bit(cpu: &mut Cpu, opcode: u32) {
     cpu.r[rd] = result;
 }
 
+#[inline(always)]
 fn immediate_op(cpu: &mut Cpu, opcode: u32) {
     let rd = (opcode >> 8 & 7) as usize;
     let immediate = opcode & 0xFF;
@@ -140,6 +155,7 @@ fn immediate_op(cpu: &mut Cpu, opcode: u32) {
     }
 }
 
+#[inline(always)]
 fn alu(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
     let rd = (opcode & 7) as usize;
     let rm = (opcode >> 3 & 7) as usize;
@@ -226,6 +242,7 @@ fn register_shift(
     cpu.r[rd] = result;
 }
 
+#[inline(always)]
 fn high_register(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
     let rd = (opcode & 7 | opcode >> 4 & 8) as usize;
     let rm = (opcode >> 3 & 0xF) as usize;
@@ -250,6 +267,7 @@ fn high_register(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64)
     }
 }
 
+#[inline(always)]
 fn load_pc_relative(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
     let rd = (opcode >> 8 & 7) as usize;
     let address = (cpu.r[PC] & !3).wrapping_add((opcode & 0xFF) << 2);
@@ -258,6 +276,7 @@ fn load_pc_relative(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i
 }
 
 /// Format 7: register-offset transfers; bits 11-9 select the access.
+#[inline(always)]
 fn load_store_register(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
     let rd = (opcode & 7) as usize;
     let address = cpu.r[(opcode >> 3 & 7) as usize].wrapping_add(cpu.r[(opcode >> 6 & 7) as usize]);
@@ -288,19 +307,16 @@ fn load_store_register(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mu
     *cycles += region_adjust(sys, cpu);
 }
 
+#[inline(always)]
 fn load_store_immediate(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
     let rd = (opcode & 7) as usize;
     let byte = opcode & 0x1000 != 0;
-    let offset = if byte {
-        opcode >> 6 & 0x1F
-    } else {
-        (opcode >> 6 & 0x1F) << 2
-    };
-    let address = cpu.r[(opcode >> 3 & 7) as usize].wrapping_add(offset);
+    let address = immediate_address(cpu, opcode, if byte { 0 } else { 2 });
     transfer_word_byte(cpu, sys, opcode, rd, address, byte, cycles);
     *cycles += region_adjust(sys, cpu);
 }
 
+#[inline(always)]
 fn transfer_word_byte(
     cpu: &mut Cpu,
     sys: &mut System,
@@ -323,10 +339,11 @@ fn transfer_word_byte(
     }
 }
 
+#[inline(always)]
 fn halfword_or_stack(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
     if opcode & 0x1000 == 0 {
         let rd = (opcode & 7) as usize;
-        let address = cpu.r[(opcode >> 3 & 7) as usize].wrapping_add((opcode >> 6 & 0x1F) << 1);
+        let address = immediate_address(cpu, opcode, 1);
         if opcode & 0x0800 != 0 {
             cpu.r[rd] = sys.load16(cpu, address, cycles);
         } else {
@@ -434,7 +451,14 @@ fn block_transfer(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64
 }
 
 /// Conditional branch, software interrupt (0xDF) or an undefined 0xDE.
-fn conditional(cpu: &mut Cpu, sys: &mut System, condition: u8, opcode: u32, cycles: &mut i64) {
+#[inline(always)]
+fn conditional(
+    cpu: &mut Cpu,
+    sys: &mut System,
+    condition: u8,
+    opcode: u32,
+    cycles: &mut i64,
+) -> bool {
     let offset = (opcode as u8 as i8 as i32) << 1;
     match condition {
         0xF => sys.swi(cpu, opcode as u8),
@@ -446,14 +470,87 @@ fn conditional(cpu: &mut Cpu, sys: &mut System, condition: u8, opcode: u32, cycl
                 .flatten();
             *cycles += cpu.write_pc(sys, target);
             cpu.poll = poll;
+            return true;
         }
         _ => {}
+    }
+    false
+}
+
+fn immediate_address(cpu: &Cpu, op: u32, scale: u32) -> u32 {
+    let base = cpu.r[(op >> 3 & 7) as usize];
+    base.wrapping_add((op >> 6 & 31) << scale)
+}
+
+fn is_load(op: u32) -> bool {
+    matches!(op >> 11, 13 | 15 | 17) // LDR, LDRB, LDRH with immediate offset
+}
+
+fn stable_load(cpu: &Cpu, op: u32) -> bool {
+    let scale = match op >> 11 {
+        13 => 2,
+        15 => 0,
+        17 => 1,
+        _ => return false,
+    };
+    let address = immediate_address(cpu, op, scale);
+    // DISPSTAT and VCOUNT are plain halfword latches updated only at
+    // device events. Other I/O may sample the clock or have side effects.
+    matches!(address >> 24, 2 | 3) || (scale == 1 && matches!(address, 0x0400_0004 | 0x0400_0006))
+}
+
+// Execute a real iteration, admitting only register operations, branches
+// within Game Pak ROM and stable loads. No stores, clock-dependent reads
+// or exceptions. Check each address at the load, not
+// from the final registers: a loop can change and restore its base.
+#[inline(never)]
+fn repeat_stable_wait(cpu: &mut Cpu, sys: &mut System) {
+    if cpu.poll.is_some()
+        || !(8..=13).contains(&cpu.active_region)
+        || cpu.next_event.saturating_sub(cpu.cycles) < 64
+    {
+        return;
+    }
+    let start = cpu.cycles;
+    let regs = cpu.r;
+    let flags = cpu.cpsr;
+    let pipeline = cpu.prefetch;
+    let region = cpu.active_region;
+    for _ in 0..16 {
+        let op = opcode(cpu);
+        match op {
+            0..=0x43ff | 0xd000..=0xddff => {}
+            0x4600..=0x46ff if op & 0x87 != 0x87 => {} // MOV, not to PC
+            _ if stable_load(cpu, op) => {}
+            _ => return,
+        }
+        step(cpu, sys);
+        if cpu.cycles >= cpu.next_event || cpu.active_region != region || cpu.poll.is_some() {
+            return;
+        }
+        if cpu.r[PC] == regs[PC] {
+            // A taken branch refills both slots and resets bus prefetch.
+            // Only whole iterations fit; the normal decoder runs any tail
+            // and accounts for the last instruction's event overshoot.
+            let period = cpu.cycles - start;
+            if period > 0
+                && cpu.r == regs
+                && cpu.cpsr == flags
+                && cpu.prefetch == pipeline
+                && sys.last_prefetched_pc == 0
+            {
+                let remaining = cpu.next_event - cpu.cycles;
+                cpu.cycles += remaining / period * period;
+            }
+            return;
+        }
     }
 }
 
 /// A stable interrupt wait sleeps between scheduler events. Spinning instead
 /// can run past a DAC deadline. Only accept a fixed RAM load followed by
 /// low-register ALU instructions, with no possible concurrent DMA writer.
+#[inline(never)]
 fn ram_poll(cpu: &mut Cpu, sys: &mut System, target: u32) -> Option<([u32; 8], u32, u32)> {
     use crate::gba::io;
     // A flag wait masks a RAM value, compares the result with zero and

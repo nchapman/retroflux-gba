@@ -326,25 +326,24 @@ impl System {
     }
 
     /// Instruction fetch from the active code region (no cycle accounting).
+    #[inline(always)]
     pub fn fetch(&self, cpu: &Cpu, address: u32) -> u32 {
         let offset = ((address & cpu.active_mask) as usize) + cpu.active_offset;
         let mem = &self.mem;
-        match cpu.active_region {
-            0 => read_u32(&mem.bios, offset as u32),
-            2 => read_u32(&mem.ewram, offset as u32),
-            3 => read_u32(&mem.iwram, offset as u32),
-            5 => read_u32(&mem.palette, offset as u32),
-            6 => Self::read_vram_code(mem, offset, cpu.thumb()),
-            7 => read_u32(&mem.oam, offset as u32),
-            8..=13 => {
-                if cpu.thumb() {
-                    u32::from(read_u16(&mem.rom, offset as u32))
-                } else {
-                    read_u32(&mem.rom, offset as u32)
-                }
-            }
-            _ => DEAD_BEEF,
-        }
+        // Only Game Pak and VRAM narrow Thumb fetches. The other regions
+        // retain the upper half of the word in the pipeline.
+        let bytes = match cpu.active_region {
+            8..=13 if cpu.thumb() => return u32::from(read_u16(&mem.rom, offset as u32)),
+            8..=13 => &mem.rom,
+            3 => &mem.iwram,
+            2 => &mem.ewram,
+            0 => &mem.bios,
+            5 => &mem.palette,
+            6 => return Self::read_vram_code(mem, offset, cpu.thumb()),
+            7 => &mem.oam,
+            _ => return DEAD_BEEF,
+        };
+        read_u32(bytes, offset as u32)
     }
 
     fn read_vram_code(mem: &crate::memory::Memory, offset: usize, thumb: bool) -> u32 {
@@ -363,6 +362,7 @@ impl System {
 
     /// Make `address` the active code region. Returns the non-sequential and
     /// sequential fetch waits of that region for the current execution state.
+    #[inline(always)]
     pub fn set_active_region(&mut self, cpu: &mut Cpu, address: u32) -> (u8, u8) {
         self.last_prefetched_pc = 0;
         let region = (address >> 24) as u8;
@@ -373,6 +373,11 @@ impl System {
                 return self.fetch_waits(cpu);
             }
         }
+        self.change_region(cpu, address, region, rom_len)
+    }
+
+    #[inline(never)]
+    fn change_region(&mut self, cpu: &mut Cpu, address: u32, region: u8, rom_len: u32) -> (u8, u8) {
         if cpu.active_region == 0 {
             self.bios_prefetch = cpu.prefetch[1];
         }
@@ -415,7 +420,7 @@ impl System {
 
     fn fetch_waits(&self, cpu: &Cpu) -> (u8, u8) {
         let region = cpu.active_region as usize;
-        let wait = self.mem.wait;
+        let wait = &self.mem.wait;
         if cpu.thumb() {
             (wait.nonseq16[region], wait.seq16[region])
         } else {

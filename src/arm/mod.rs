@@ -262,27 +262,18 @@ impl Cpu {
 
     /// ARM condition code evaluation.
     pub fn condition(&self, cond: u8) -> bool {
-        let n = self.cpsr & FLAG_N != 0;
-        let z = self.cpsr & FLAG_Z != 0;
-        let c = self.cpsr & FLAG_C != 0;
-        let v = self.cpsr & FLAG_V != 0;
-        match cond {
-            0x0 => z,
-            0x1 => !z,
-            0x2 => c,
-            0x3 => !c,
-            0x4 => n,
-            0x5 => !n,
-            0x6 => v,
-            0x7 => !v,
-            0x8 => c && !z,
-            0x9 => !c || z,
-            0xA => n == v,
-            0xB => n != v,
-            0xC => !z && n == v,
-            0xD => z || n != v,
-            _ => false,
-        }
+        // Bit i is the answer for NZCV = i. Test one bit instead of
+        // dispatching on the condition before decoding each predicated op.
+        const N: u16 = 0xFF00;
+        const Z: u16 = 0xF0F0;
+        const C: u16 = 0xCCCC;
+        const V: u16 = 0xAAAA;
+        const HI: u16 = C & !Z;
+        const GE: u16 = !(N ^ V);
+        const GT: u16 = !Z & GE;
+        // AL is handled by the ARM decoder; Thumb reserves E and F.
+        const MASKS: [u16; 16] = [Z, !Z, C, !C, N, !N, V, !V, HI, !HI, GE, !GE, GT, !GT, 0, 0];
+        cond < 16 && MASKS[cond as usize] & (1 << (self.cpsr >> 28)) != 0
     }
 }
 
@@ -293,13 +284,22 @@ impl Default for Cpu {
 }
 
 /// Execute instructions until `cycles` reaches `next_event`.
+///
+/// Keep the two decoders, pipeline advance and common ALU operations in this
+/// loop. Inlining through the state test specializes fetch width and wait
+/// selection without assuming the mode stays fixed across instructions.
 pub fn run(cpu: &mut Cpu, sys: &mut System) {
     while cpu.cycles < cpu.next_event {
-        step(cpu, sys);
+        if cpu.thumb() {
+            t16::run_step::<true>(cpu, sys);
+        } else {
+            a32::step(cpu, sys);
+        }
     }
 }
 
 /// Execute a single instruction in the current state.
+#[inline(always)]
 pub fn step(cpu: &mut Cpu, sys: &mut System) {
     if cpu.thumb() {
         t16::step(cpu, sys);
@@ -315,6 +315,7 @@ pub fn opcode(cpu: &Cpu) -> u32 {
 
 /// Advance the pipeline by one instruction: the queued word becomes the
 /// instruction, and the slot it frees is refilled from the new PC.
+#[inline(always)]
 pub fn advance_pipeline(cpu: &mut Cpu, sys: &mut System) {
     let width = cpu.width();
     let pc = cpu.r[PC].wrapping_add(width);

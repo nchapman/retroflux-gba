@@ -95,7 +95,6 @@ impl Timers {
         }
         sys.set_reg(reg(timer), ticks as u16);
         let next = (now + ((0x1_0000 - ticks) << prescale)) & !tick_mask;
-        sys.timeline.deschedule(event(timer));
         schedule_absolute(&mut sys.timeline, event(timer), next);
     }
 
@@ -147,5 +146,5 @@ fn set_flag(flags: &mut u16, flag: u16, set: bool) {
 
 /// Schedule `event` for the absolute time `when`.
 pub fn schedule_absolute(timeline: &mut Timeline, event: Event, when: i64) {
-    timeline.schedule(event, when - timeline.now(), 0);
+    timeline.schedule_at(event, when);
 }

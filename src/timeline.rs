@@ -5,13 +5,8 @@
 //! one instruction; the overshoot is reported as lateness so devices can keep
 //! their schedules absolute. Events due at the same time fire by priority.
 
-use std::cmp::Ordering;
-
-/// Device requests. The discriminant order is not the firing order; same-time
-/// events fire by the per-event priority below (lower first).
-/// Device requests. The discriminant order is not the firing order; events
-/// due at the same time fire by the per-event priority (lower first).
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Device requests, in firing priority order for coincident deadlines.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Event {
     /// Deliver a pending interrupt to the CPU.
     Irq,
@@ -33,56 +28,18 @@ pub enum Event {
     Dma,
 }
 
-const EVENT_COUNT: usize = 9;
-
-impl Event {
-    const ALL: [Event; EVENT_COUNT] = [
-        Event::Irq,
-        Event::Video,
-        Event::Audio,
-        Event::Timer0,
-        Event::Timer1,
-        Event::Timer2,
-        Event::Timer3,
-        Event::Dma,
-        Event::Sequencer,
-    ];
-
-    fn index(self) -> usize {
-        match self {
-            Event::Irq => 0,
-            Event::Video => 1,
-            Event::Audio => 2,
-            Event::Timer0 => 3,
-            Event::Timer1 => 4,
-            Event::Timer2 => 5,
-            Event::Timer3 => 6,
-            Event::Dma => 7,
-            Event::Sequencer => 8,
-        }
-    }
-
-    /// Lower values fire first when deadlines coincide.
-    fn priority(self) -> u8 {
-        match self {
-            Event::Irq => 0,
-            Event::Video => 8,
-            Event::Sequencer => 0x10,
-            Event::Audio => 0x18,
-            Event::Timer0 => 0x20,
-            Event::Timer1 => 0x21,
-            Event::Timer2 => 0x22,
-            Event::Timer3 => 0x23,
-            Event::Dma => 0x40,
-        }
-    }
-}
+const EVENT_COUNT: usize = Event::Dma as usize + 1;
 
 /// Absolute-time event queue over a fixed set of events.
 #[derive(Debug)]
 pub struct Timeline {
     now: i64,
-    deadlines: [Option<i64>; EVENT_COUNT],
+    // Pending events form a list ordered by (deadline, priority). The head
+    // is both the next CPU bound and the only event pop_due needs to check.
+    head: Option<Event>,
+    following: [Option<Event>; EVENT_COUNT],
+    deadlines: [i64; EVENT_COUNT],
+    pending: [bool; EVENT_COUNT],
 }
 
 impl Timeline {
@@ -90,7 +47,10 @@ impl Timeline {
     pub fn new() -> Self {
         Self {
             now: 0,
-            deadlines: [None; EVENT_COUNT],
+            head: None,
+            following: [None; EVENT_COUNT],
+            deadlines: [0; EVENT_COUNT],
+            pending: [false; EVENT_COUNT],
         }
     }
 
@@ -103,31 +63,57 @@ impl Timeline {
     /// `elapsed` is the CPU's cycle count since `now`. A non-positive `when`
     /// fires the event on the next [`Self::pop_due`].
     pub fn schedule(&mut self, event: Event, when: i64, elapsed: i64) {
-        self.deadlines[event.index()] = Some(self.now + elapsed + when);
+        self.schedule_at(event, self.now + elapsed + when);
+    }
+
+    /// Insert or replace a device's absolute deadline.
+    pub(crate) fn schedule_at(&mut self, event: Event, deadline: i64) {
+        self.deschedule(event);
+        let mut link = &mut self.head;
+        while let Some(current) = *link {
+            if (deadline, event) < (self.deadlines[current as usize], current) {
+                break;
+            }
+            link = &mut self.following[current as usize];
+        }
+        let next = link.replace(event);
+        self.following[event as usize] = next;
+        self.deadlines[event as usize] = deadline;
+        self.pending[event as usize] = true;
     }
 
     /// Cancel `event`'s pending deadline, if any.
     pub fn deschedule(&mut self, event: Event) {
-        self.deadlines[event.index()] = None;
+        if !self.is_scheduled(event) {
+            return;
+        }
+        let next = self.following[event as usize];
+        let mut link = &mut self.head;
+        while let Some(current) = *link {
+            if current == event {
+                *link = next;
+                self.pending[event as usize] = false;
+                return;
+            }
+            link = &mut self.following[current as usize];
+        }
     }
 
     /// True when `event` has a pending deadline.
     pub fn is_scheduled(&self, event: Event) -> bool {
-        self.deadlines[event.index()].is_some()
+        self.pending[event as usize]
     }
 
     /// Cycles until `event` fires, relative to `now + elapsed`.
     pub fn until(&self, event: Event, elapsed: i64) -> Option<i64> {
-        self.deadlines[event.index()].map(|deadline| deadline - self.now - elapsed)
+        self.is_scheduled(event)
+            .then(|| self.deadlines[event as usize] - self.now - elapsed)
     }
 
     /// Earliest deadline relative to `now + elapsed`, or `None` if nothing is scheduled.
     pub fn next(&self, elapsed: i64) -> Option<i64> {
-        self.deadlines
-            .iter()
-            .flatten()
-            .map(|deadline| deadline - self.now - elapsed)
-            .min()
+        self.head
+            .map(|event| self.deadlines[event as usize] - self.now - elapsed)
     }
 
     /// Move time forward by `cycles`.
@@ -137,37 +123,14 @@ impl Timeline {
 
     /// Pop the highest-priority event whose deadline has passed, with its lateness.
     pub fn pop_due(&mut self) -> Option<(Event, i64)> {
-        let mut best: Option<(Event, i64)> = None;
-        for event in Event::ALL {
-            let Some(deadline) = self.deadlines[event.index()] else {
-                continue;
-            };
-            if deadline > self.now {
-                continue;
-            }
-            let candidate = (event, self.now - deadline);
-            if best.is_none_or(|current| Self::fires_before(candidate, current)) {
-                best = Some(candidate);
-            }
+        let event = self.head?;
+        let deadline = self.deadlines[event as usize];
+        if deadline > self.now {
+            return None;
         }
-        if let Some((event, _)) = best {
-            self.deadlines[event.index()] = None;
-        }
-        best
-    }
-
-    fn fires_before(a: (Event, i64), b: (Event, i64)) -> bool {
-        let (ea, la) = a;
-        let (eb, lb) = b;
-        // pop_due may run after other pops in the same instant, so compare on
-        // deadline first (earlier overdue deadline is more overdue), then priority.
-        let da = -la;
-        let db = -lb;
-        match da.cmp(&db) {
-            Ordering::Less => true,
-            Ordering::Greater => false,
-            Ordering::Equal => ea.priority() < eb.priority(),
-        }
+        self.head = self.following[event as usize];
+        self.pending[event as usize] = false;
+        Some((event, self.now - deadline))
     }
 }
 
@@ -206,6 +169,46 @@ mod tests {
             .map(|(e, _)| e)
             .collect();
         assert_eq!(fired, [Event::Irq, Event::Video, Event::Timer0, Event::Dma]);
+        assert_eq!(timeline.next(0), None);
+    }
+
+    #[test]
+    fn priority_breaks_ties_only_after_earlier_deadlines() {
+        use Event::*;
+        let mut timeline = Timeline::new();
+        let order = [
+            Irq, Video, Sequencer, Audio, Timer0, Timer1, Timer2, Timer3, Dma,
+        ];
+        for event in order.into_iter().rev() {
+            timeline.schedule(event, 8, 0);
+        }
+        timeline.advance(12);
+        timeline.schedule(Dma, -5, 0);
+        assert_eq!(timeline.pop_due(), Some((Dma, 5)));
+        timeline.schedule(Dma, -4, 0);
+        for event in order {
+            assert_eq!(timeline.pop_due(), Some((event, 4)));
+            assert_eq!(timeline.until(event, 0), None);
+        }
+        assert_eq!(timeline.next(0), None);
+    }
+
+    #[test]
+    fn replacing_and_cancelling_deadlines_updates_the_next_bound() {
+        let mut timeline = Timeline::new();
+        timeline.schedule(Event::Irq, 1, 0);
+        timeline.schedule(Event::Video, 2, 0);
+        timeline.schedule(Event::Audio, 3, 0);
+        timeline.schedule(Event::Irq, 5, 0);
+        assert_eq!(timeline.next(1), Some(1));
+        timeline.deschedule(Event::Audio);
+        timeline.deschedule(Event::Audio);
+        timeline.deschedule(Event::Video);
+        assert_eq!(timeline.next(2), Some(3));
+        timeline.advance(4);
+        assert_eq!(timeline.pop_due(), None);
+        timeline.schedule(Event::Irq, 0, 0);
+        assert_eq!(timeline.pop_due(), Some((Event::Irq, 0)));
         assert_eq!(timeline.next(0), None);
     }
 

@@ -430,3 +430,109 @@ fn thumb_poll_keeps_running_for_external_memory_io_and_changing_registers() {
         assert!(!gba.cpu.halted);
     }
 }
+
+#[test]
+fn thumb_ram_wait_matches_single_steps_at_every_deadline() {
+    // ldrb r0,[r1]; cmp r0,#0; beq next; adds r4,#1;
+    // next: ldrh r2,[r3]; mov r10,r10; cmp r2,#0; beq start
+    let code = [
+        0x7808, 0x2800, 0xd000, 0x3401, 0x881a, 0x46d2, 0x2a00, 0xd0f7, 0xe7fe,
+    ];
+    let machine = || {
+        let mut gba = thumb_rom(&[], &code);
+        step(&mut gba, 3);
+        gba.cpu.r[1] = 0x0300_0100;
+        gba.cpu.r[3] = 0x0200_0100;
+        gba.sys.mem.prefetch = true;
+        gba
+    };
+    let mut fast = machine();
+    let mut slow = machine();
+    for duration in 120..320 {
+        // Change RAM only between runs, first changing the loop body and
+        // finally ending the wait. No state may carry across a device event.
+        for gba in [&mut fast, &mut slow] {
+            gba.sys.mem.iwram[0x100] = u8::from(duration > 260);
+            gba.sys.mem.ewram[0x100] = u8::from(duration == 319);
+            gba.cpu.next_event = gba.cpu.cycles + duration;
+        }
+        arm::run(&mut fast.cpu, &mut fast.sys);
+        while slow.cpu.cycles < slow.cpu.next_event {
+            arm::step(&mut slow.cpu, &mut slow.sys);
+        }
+        assert_eq!(fast.cpu.cycles, slow.cpu.cycles);
+        assert_eq!(fast.cpu.r, slow.cpu.r);
+        assert_eq!(fast.cpu.cpsr, slow.cpu.cpsr);
+        assert_eq!(fast.cpu.prefetch, slow.cpu.prefetch);
+        assert_eq!(fast.sys.last_prefetched_pc, slow.sys.last_prefetched_pc);
+    }
+    assert_ne!(fast.cpu.r[4], 0);
+}
+
+#[test]
+fn thumb_waits_resample_display_between_events_and_timers_within_one() {
+    // ldrh r0,[r1]; ands r0,r2; beq start; movs r3,#1; b .
+    let program = [0x8808, 0x4010, 0xd0fc, 0x2301, 0xe7fe];
+    for (register, mask) in [(io::DISPSTAT, 2), (io::VCOUNT, 1), (io::TM0CNT_LO, 256)] {
+        let mut gba = thumb_rom(&[], &program);
+        step(&mut gba, 3);
+        gba.cpu.r[1] = 0x0400_0000 + register;
+        gba.cpu.r[2] = mask;
+        gba.cpu.r[3] = 0;
+        gba.sys.set_reg(register, 0);
+        if register == io::TM0CNT_LO {
+            gba.sys.timer_write_control(0, 0x80, &gba.cpu);
+        }
+        gba.cpu.next_event = gba.cpu.cycles + 500;
+        arm::run(&mut gba.cpu, &mut gba.sys);
+        if register != io::TM0CNT_LO {
+            assert_eq!(gba.cpu.r[3], 0);
+            gba.sys.set_reg(register, mask as u16);
+            gba.cpu.next_event += 500;
+            arm::run(&mut gba.cpu, &mut gba.sys);
+        }
+        assert_eq!(gba.cpu.r[3], 1, "register {register:#x}");
+    }
+}
+
+#[test]
+fn all_predicates_follow_nzcv() {
+    let mut cpu = arm::Cpu::new();
+    for flags in 0..16 {
+        cpu.cpsr = (flags << 28) | MODE_SYSTEM;
+        let n = cpu.cpsr & FLAG_N != 0;
+        let z = cpu.cpsr & FLAG_Z != 0;
+        let c = cpu.cpsr & FLAG_C != 0;
+        let v = cpu.cpsr & FLAG_V != 0;
+        let positive = [z, c, n, v, c && !z, n == v, !z && n == v];
+        for (pair, expected) in positive.into_iter().enumerate() {
+            let code = 2 * pair as u8;
+            assert_eq!(cpu.condition(code), expected);
+            assert_eq!(cpu.condition(code + 1), !expected);
+        }
+        // The decoders handle these encodings outside the predicate test.
+        assert!(!cpu.condition(14));
+        assert!(!cpu.condition(15));
+        assert!(!cpu.condition(u8::MAX));
+    }
+}
+
+#[test]
+fn run_stops_at_exchange_then_fetches_thumb_words_across_iwram_mirror() {
+    let mut gba = rom(&words(&[0xE12F_FF10])); // bx r0
+    gba.cpu.r[0] = 0x0300_7FFD;
+    gba.sys.mem.iwram[0x7FFC..].copy_from_slice(&halfwords(&[0x2101, 0x3102]));
+    gba.sys.mem.iwram[..6].copy_from_slice(&halfwords(&[0x3104, 0x3108, 0x3110]));
+    gba.cpu.next_event = 100;
+    arm::run(&mut gba.cpu, &mut gba.sys);
+    assert!(gba.cpu.thumb());
+    assert_eq!(gba.cpu.r[1], 0);
+    assert_eq!(gba.cpu.prefetch, [0x3102_2101, 0x3104_3102]);
+
+    let deadline = gba.cpu.cycles + 2;
+    gba.cpu.next_event = deadline;
+    arm::run(&mut gba.cpu, &mut gba.sys);
+    assert_eq!(gba.cpu.cycles, deadline);
+    assert_eq!(gba.cpu.r[1], 3);
+    assert_eq!(gba.cpu.prefetch, [0x3108_3104, 0x3110_3108]);
+}

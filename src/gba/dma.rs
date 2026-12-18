@@ -157,29 +157,35 @@ impl Dma {
 
     /// Pick the armed channel with the earliest element and schedule it.
     fn update(&mut self, sys: &mut System) {
-        let now = sys.timeline.now();
+        self.update_after(sys, i64::MIN);
+    }
+
+    // No channel can start before the current element releases the bus.
+    // Apply that delay while arbitrating, not in a separate scan per word.
+    fn update_after(&mut self, sys: &mut System, bus_free: i64) {
         self.active = None;
         let mut earliest = i64::MAX;
-        for (i, ch) in self.channel.iter().enumerate() {
-            if ch.reg & REG_ENABLE != 0
-                && ch.next_count != 0
-                && (self.active.is_none() || ch.when - now < earliest)
-            {
-                earliest = ch.when - now;
+        for (i, ch) in self.channel.iter_mut().enumerate() {
+            if ch.reg & REG_ENABLE == 0 || ch.next_count == 0 {
+                continue;
+            }
+            ch.when = ch.when.max(bus_free);
+            if self.active.is_none() || ch.when < earliest {
+                earliest = ch.when;
                 self.active = Some(i);
             }
         }
         match self.active {
             Some(_) => {
                 sys.dma_pc = sys.cpu_pc;
-                sys.timeline.deschedule(Event::Dma);
-                sys.timeline.schedule(Event::Dma, earliest, 0);
+                sys.timeline.schedule_at(Event::Dma, earliest);
             }
             None => sys.cpu_blocked = false,
         }
     }
 
     /// The DMA event: move one element or finish the transfer.
+    #[inline]
     pub(crate) fn service(&mut self, cpu: &mut crate::arm::Cpu, sys: &mut System, late: i64) {
         let Some(channel) = self.active else {
             return;
@@ -260,19 +266,7 @@ impl Dma {
                 ch.when += 2;
             }
         }
-        for other in 0..4 {
-            if other == channel {
-                continue;
-            }
-            let active = self.channel[other].when;
-            if active < when
-                && self.channel[other].reg & REG_ENABLE != 0
-                && self.channel[other].next_count != 0
-            {
-                self.channel[other].when = when;
-            }
-        }
-        self.update(sys);
+        self.update_after(sys, when);
     }
 
     fn finish(&mut self, sys: &mut System, channel: usize, late: i64) {
@@ -367,6 +361,30 @@ fn run(sys: &mut System, trigger: u16, cycles: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contenders_share_the_bus_release_time_but_not_the_finish_delay() {
+        let mut sys = System::new(vec![]);
+        let mut cpu = crate::arm::Cpu::new();
+        let mut dma = Dma::default();
+        sys.timeline = crate::timeline::Timeline::new();
+        for (channel, elapsed) in [(2, 0), (1, 1), (0, 1)] {
+            dma.write_sad(channel, 0x0300_0000);
+            dma.write_dad(channel, 0x0300_0010);
+            dma.write_count(channel, 1);
+            dma.write_control(channel, REG_ENABLE, &mut sys, elapsed);
+        }
+        sys.timeline.advance(3);
+        assert_eq!(sys.timeline.pop_due(), Some((Event::Dma, 0)));
+        assert_eq!(dma.active, Some(2));
+        dma.service(&mut cpu, &mut sys, 0);
+        // Two cycles for the element, then two more for channel 2 to finish.
+        assert_eq!(dma.channel[2].when, 7);
+        assert_eq!(dma.channel[1].when, 5);
+        assert_eq!(dma.channel[0].when, 5);
+        assert_eq!(dma.active, Some(0));
+        assert_eq!(sys.timeline.next(0), Some(2));
+    }
 
     #[test]
     fn enabling_before_the_first_count_write_transfers_the_channel_maximum() {
