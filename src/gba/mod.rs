@@ -445,6 +445,26 @@ mod tests {
     }
 
     #[test]
+    fn dma_start_shares_a_deadline_with_irq_entry() {
+        let mut gba = Gba::new(vec![0; 512]);
+        gba.cpu.cycles = 0;
+        gba.sys.set_reg(io::IE, 1);
+        gba.sys.set_reg(io::IF, 1);
+        gba.sys.set_reg(io::IME, 1);
+        gba.cpu.cpsr &= !arm::PSR_I;
+        gba.sys.write32(&mut gba.cpu, 0x0400_00D4, 0x0300_0000);
+        gba.sys.write32(&mut gba.cpu, 0x0400_00D8, 0x0300_0010);
+        gba.sys.write32(&mut gba.cpu, 0x0400_00DC, 0x8000_0002);
+        gba.sys.timeline.schedule(Event::Irq, 3, 0);
+        gba.sys.timeline.advance(3);
+        gba.fire_due();
+        assert_eq!(gba.cpu.cycles, 2);
+        assert_eq!(gba.sys.dma.channel[3].next_count, 1);
+        // Two cycles to refill the IRQ pipeline, then two for IWRAM to IWRAM.
+        assert_eq!(gba.sys.timeline.until(Event::Dma, 0), Some(4));
+    }
+
+    #[test]
     fn irq_refill_delays_the_next_audio_callback() {
         let mut gba = Gba::new(vec![0; 512]);
         gba.sys.set_reg(io::IE, 1);

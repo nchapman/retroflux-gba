@@ -68,7 +68,7 @@ impl Bytes {
 /// r1. Returns the routine's cycle count for the stall.
 pub(crate) fn lz77(cpu: &mut Cpu, sys: &mut System, halfwords: bool) -> i32 {
     let (mut source, dest) = (cpu.r[0], cpu.r[1]);
-    let mut bus = Bus::new(cpu, sys);
+    let mut bus = Bus::timed(cpu, sys);
     bus.cycles = 20;
     let mut remaining = (bus.load32(source) >> 8) & 0xFF_FFFF;
     source = source.wrapping_add(4);
@@ -305,6 +305,14 @@ mod tests {
     }
 
     #[test]
+    fn lz77_charges_complete_memory_accesses() {
+        let (mut cpu, mut sys) = data(vec![0x10, 1, 0, 0, 0, b'x']);
+        // Header, flag and literal from ROM; one byte stored to EWRAM.
+        let overhead = 20 + 14 + 14 + 18;
+        assert_eq!(lz77(&mut cpu, &mut sys, false), overhead + 9 + 6 + 6 + 3);
+    }
+
+    #[test]
     fn lz77_decodes_literals_and_back_references() {
         // Nine bytes out: the literals "abcd", a reference four back for
         // four bytes ("abcd"), then the literal "x". Flag bits mark
@@ -319,13 +327,11 @@ mod tests {
         assert_eq!(cpu.r[0], 0x0800_000C);
         assert_eq!(cpu.r[1], 0x0200_0009);
         assert_eq!(cpu.r[3], 0);
-        // The routine's fixed costs plus every access at its bus wait.
-        let rom = 0x0800_0000;
-        let read = sys.service_load8(&cpu, rom).1;
-        let write = sys.service_store8(&mut cpu, 0x0200_0000, 0);
-        let literal = 14 + 18 + read + write;
-        let copied = 14 + 18 + 2 * read + 4 * (10 + sys.service_load8(&cpu, 0x0200_0000).1 + write);
-        let expected = 20 + sys.service_load32(&cpu, rom).1 + 14 + read + 5 * literal + copied;
+        // Default ROM word/byte loads take 9/6 cycles. EWRAM byte
+        // loads and stores take 4 and 3 cycles respectively.
+        let literal = 14 + 18 + 6 + 3;
+        let copied = 14 + 18 + 2 * 6 + 4 * (10 + 4 + 3);
+        let expected = 20 + 9 + 14 + 6 + 5 * literal + copied;
         assert_eq!(i64::from(stall), expected);
     }
 

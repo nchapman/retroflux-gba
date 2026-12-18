@@ -1,10 +1,11 @@
-//! Parallel cartridge save bus. A first write to the Flash unlock address
-//! selects Flash; ordinary SRAM writes don't interpret command bytes.
+//! DMA3 packets select serial EEPROM. On the parallel bus, a first write to
+//! the Flash unlock address selects Flash; ordinary SRAM writes are data.
 
-/// SRAM or command-driven Flash storage for one cartridge.
+/// Serial EEPROM, SRAM or command-driven Flash storage for one cartridge.
 #[derive(Debug, Default)]
 pub struct Save {
     data: Vec<u8>,
+    eeprom: Eeprom,
     flash: bool,
     phase: Phase,
     identify: bool,
@@ -40,6 +41,8 @@ const BUSY: u8 = 0x5F;
 impl Save {
     /// Return to array reads on bank zero without erasing stored bytes.
     pub fn reset(&mut self) {
+        self.eeprom.packet = 0;
+        self.eeprom.remaining = 0;
         self.phase = Phase::Idle;
         self.identify = false;
         self.bank = 0;
@@ -58,7 +61,7 @@ impl Save {
             };
             return id.to_le_bytes()[offset];
         }
-        if now < self.busy_until && offset / SECTOR == self.polling_sector {
+        if self.flash && now < self.busy_until && offset / SECTOR == self.polling_sector {
             return BUSY;
         }
         self.data.get(self.bank + offset).copied().unwrap_or(0)
@@ -67,6 +70,9 @@ impl Save {
     /// Write an SRAM byte or advance the Flash command sequence.
     pub fn write(&mut self, address: u32, value: u8, now: i64) {
         let offset = address as u16 as usize;
+        if !self.eeprom.blocks.is_empty() {
+            return;
+        }
         if self.data.is_empty() {
             self.flash = (offset, value) == (0x5555, 0xAA);
             self.data.resize(BANK, if self.flash { 0xFF } else { 0 });
@@ -117,5 +123,82 @@ impl Save {
             }
             _ => Phase::Idle,
         };
+    }
+}
+
+#[derive(Debug, Default)]
+struct Eeprom {
+    blocks: Vec<u64>,
+    packet: u128,
+    last_data_cycle: i64,
+    response: u64,
+    remaining: u8,
+}
+
+// Pinned reference interval from the last programmed data bit, not the stop bit.
+const EEPROM_PROGRAM_CYCLES: i64 = 115_000;
+
+impl Save {
+    /// DMA3 clocks D0 once per halfword. Its length distinguishes the 6- and
+    /// 14-bit address formats and whether there is a 64-bit payload.
+    pub(super) fn write_serial(&mut self, value: u16, count: u32, left: u32, now: i64) {
+        let capacity = match count {
+            9 | 73 => 64,
+            17 | 81 => 1024,
+            _ => return,
+        };
+        if !self.data.is_empty() {
+            return;
+        }
+        let chip = &mut self.eeprom;
+        if count == left {
+            chip.packet = 0;
+        }
+        if left > 1 {
+            chip.packet = chip.packet << 1 | u128::from(value & 1);
+            chip.last_data_cycle = now;
+            return;
+        }
+        // The pin clocks the last halfword but ignores its value.
+        let opcode = chip.packet >> (count - 3);
+        let write = matches!(count, 73 | 81);
+        if !matches!((opcode, write), (0b10, true) | (0b11, false)) {
+            return;
+        }
+        if chip.blocks.len() < capacity {
+            chip.blocks.resize(capacity, u64::MAX);
+        }
+        let address = if write {
+            chip.packet >> 64
+        } else {
+            chip.packet
+        };
+        let index = address as usize & (capacity - 1);
+        if write {
+            chip.blocks[index] = chip.packet as u64;
+            chip.remaining = 0;
+            self.busy_until = chip.last_data_cycle + EEPROM_PROGRAM_CYCLES;
+        } else {
+            chip.response = chip.blocks[index];
+            chip.remaining = 68;
+        }
+    }
+
+    /// Four dummy zeroes precede each block, most significant bit first.
+    /// Before detection the bus still returns ordinary ROM data.
+    pub(super) fn read_serial(&mut self, now: i64) -> Option<u16> {
+        let chip = &mut self.eeprom;
+        if chip.blocks.is_empty() {
+            return None;
+        }
+        if chip.remaining == 0 {
+            return Some(u16::from(now >= self.busy_until));
+        }
+        chip.remaining -= 1;
+        Some(if chip.remaining >= 64 {
+            0
+        } else {
+            (chip.response >> chip.remaining) as u16 & 1
+        })
     }
 }

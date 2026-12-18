@@ -13,7 +13,16 @@ entries. Transform the displacement from the center of the display bounds
 into texture coordinates, then clip to the original texture. Double-size
 expands only the display bounds. Non-affine objects still use flips.
 
+Modes 3–5 feed BG2 through the same compositor, so windows, OBJ priority
+and effects also apply to bitmap pixels. Mode 3 uses a single 240 × 160
+page of direct colors. Modes 4 and 5 select pages at offsets 0 and `0xA000`:
+240 × 160 palette indices (zero is transparent) or 160 × 128 direct colors.
+OBJ tile numbers below 512 overlap bitmap storage and are unavailable.
+
 ## Regression probes
+
+- `bitmap`: Mode 4 page selection, affine scaling, transparent indices,
+  darkening and an opaque sprite from the upper OBJ tile range.
 
 - `videoaffine`: Mode 1, negative horizontal step and fractional shear,
   a nonzero map byte, transparent texels over text, and a mid-frame switch

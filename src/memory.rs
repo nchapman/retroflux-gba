@@ -134,6 +134,11 @@ impl Memory {
         self.bios[..len].copy_from_slice(&image[..len]);
     }
 
+    // Larger ROMs occupy the second half of WS2 except its last 256 bytes.
+    pub(crate) fn eeprom_port(&self, address: u32) -> bool {
+        address >> 24 == 13 && (self.rom_len() <= 0x100_0000 || address >= 0x0DFF_FF00)
+    }
+
     pub fn rom_len(&self) -> usize {
         self.rom.len()
     }

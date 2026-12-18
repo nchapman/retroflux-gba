@@ -317,11 +317,7 @@ impl Renderer {
             return &self.row;
         }
         let mode = dispcnt & 7;
-        if mode <= 1 {
-            self.tile_line(sys, y, mode);
-        } else {
-            self.render_line(sys, dispcnt);
-        }
+        self.compose_line(sys, y, mode);
         if mode != 0 && self.enabled[2] == ENABLED_MAX {
             self.sx += self.dmx;
             self.sy += self.dmy;
@@ -336,66 +332,6 @@ impl Renderer {
 
     fn forced_blank(&mut self) {
         self.row.fill(color565(0x7FFF));
-    }
-
-    fn render_line(&mut self, sys: &System, dispcnt: u16) {
-        let backdrop = color565(u16::from_le_bytes([sys.mem.palette[0], sys.mem.palette[1]]));
-        self.row.fill(backdrop);
-        // Bitmap modes draw BG2 only once fully enabled; other modes draw no
-        // layers yet.
-        if self.enabled[2] != ENABLED_MAX {
-            return;
-        }
-        let source_y = self.sy >> 8;
-        if source_y < 0 {
-            return;
-        }
-        let source_y = source_y as usize;
-        match dispcnt & 7 {
-            3 => self.bitmap16_line(sys, source_y, 0, super::WIDTH),
-            4 => self.bitmap8_line(sys, source_y, if dispcnt & 0x10 != 0 { 0xA000 } else { 0 }),
-            5 => self.bitmap16_line(
-                sys,
-                source_y,
-                if dispcnt & 0x10 != 0 { 0xA000 } else { 0 },
-                160,
-            ),
-            _ => {}
-        }
-    }
-
-    /// Mode 3 (240 wide) and mode 5 (160 wide) 16-bit bitmap lines; the
-    /// pixels are opaque.
-    fn bitmap16_line(&mut self, sys: &System, y: usize, page: usize, width: usize) {
-        let stride = if width == 160 { 320 } else { 480 };
-        let base = page + y * stride;
-        let vram = &sys.mem.vram;
-        if base + 2 > vram.len() {
-            return;
-        }
-        for x in 0..width {
-            let offset = base + x * 2;
-            if offset + 2 > vram.len() {
-                break;
-            }
-            self.row[x] = color565(u16::from_le_bytes([vram[offset], vram[offset + 1]]));
-        }
-    }
-
-    /// Mode 4 paletted bitmap line; index 0 is transparent.
-    fn bitmap8_line(&mut self, sys: &System, y: usize, page: usize) {
-        let base = page + y * super::WIDTH;
-        let vram = &sys.mem.vram;
-        for x in 0..super::WIDTH {
-            let index = match vram.get(base + x) {
-                Some(&index) if index != 0 => index as usize,
-                _ => continue,
-            };
-            self.row[x] = color565(u16::from_le_bytes([
-                sys.mem.palette[index * 2],
-                sys.mem.palette[index * 2 + 1],
-            ]));
-        }
     }
 }
 

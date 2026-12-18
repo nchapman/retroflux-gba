@@ -23,6 +23,7 @@ const MATCHING: &[&str] = &[
     "layers",
     "videoaffine",
     "videoobj",
+    "bitmap",
     "colors",
     "reset_regs",
     "spin",

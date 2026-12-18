@@ -235,6 +235,21 @@ reach:
   rounds up while red and green round down. This also holds across the
   opening fade in a separate no-input capture.
 
+## Cartridge and execution timing
+
+- DMA3 halfword packets clock EEPROM on bit zero. The 9/17-clock reads and
+  73/81-clock writes distinguish short and long addresses. The programming
+  interval is 115,000 cycles from the last data bit, not the stop clock.
+  A read returns four dummy zeroes before the 64 data bits. The EEPROM
+  tests cover both address lengths, polling, reset and cartridge decoding.
+- When IRQ entry and DMA start share a deadline, the pipeline refill has
+  already advanced the CPU relative to the scheduler. Timestamp the start
+  of the transfer with that elapsed time included.
+- LZ77 charges full loads and stores, including fetch and prefetch effects,
+  rather than only region waits. Other unpacking calls remain untimed.
+- ARM `CMN` sets flags as an addition without storing the result. Check
+  carry and overflow separately, especially around negative clipping limits.
+
 ## Probe authoring rules
 
 Learned from failed probes; each one cost an afternoon:

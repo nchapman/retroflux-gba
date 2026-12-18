@@ -173,7 +173,7 @@ fn alu(kind: u32, n: u32, operand: u32, carry_in: u32) -> (u32, Flags) {
         0x8 => (n & operand, Flags::Logical),
         0x9 => (n ^ operand, Flags::Logical),
         0xA => (n.wrapping_sub(operand), Flags::Sub),
-        0xB => (operand.wrapping_sub(n), Flags::ReverseSub),
+        0xB => (n.wrapping_add(operand), Flags::Add),
         0xC => (n | operand, Flags::Logical),
         0xD => (operand, Flags::Logical),
         0xE => (n & !operand, Flags::Logical),

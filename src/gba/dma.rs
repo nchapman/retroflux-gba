@@ -170,7 +170,8 @@ impl Dma {
             return;
         };
         if self.channel[channel].next_count == self.channel[channel].count {
-            self.channel[channel].when = sys.timeline.now();
+            // A higher-priority IRQ may have refilled the pipeline this tick.
+            self.channel[channel].when = sys.sys_time(cpu);
         }
         if self.channel[channel].next_count & 0xF_FFFF != 0 {
             self.transfer_one(cpu, sys, channel);
@@ -207,7 +208,14 @@ impl Dma {
                 let value = sys.read16(cpu, source);
                 self.transfer_register = u32::from(value) | u32::from(value) << 16;
             }
-            sys.write16(cpu, dest, self.transfer_register as u16);
+            let value = self.transfer_register as u16;
+            if channel == 3 && sys.mem.eeprom_port(dest) {
+                sys.mem
+                    .save
+                    .write_serial(value, ch.count, ch.next_count, sys.timeline.now());
+            } else {
+                sys.write16(cpu, dest, value);
+            }
             sys.bus = self.transfer_register;
         }
         sys.performing_dma = false;

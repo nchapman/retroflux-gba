@@ -74,6 +74,37 @@ fn affine(sys: &System, sx: i32, sy: i32) -> Option<Pixel> {
     })
 }
 
+/// Bitmap BG2 uses the same affine coordinates as a tiled background,
+/// but clips to the page rather than wrapping through the map.
+fn bitmap(sys: &System, mode: u16, sx: i32, sy: i32) -> Option<Pixel> {
+    let (width, height) = if mode == 5 { (160, 128) } else { (240, 160) };
+    let (x, y) = ((sx >> 8) as usize, (sy >> 8) as usize);
+    if x >= width || y >= height {
+        return None;
+    }
+    let page = if mode != 3 && sys.reg(io::DISPCNT) & 16 != 0 {
+        0xa000
+    } else {
+        0
+    };
+    let index = y * width + x;
+    let color = if mode == 4 {
+        let entry = usize::from(sys.mem.vram[page + index]);
+        if entry == 0 {
+            return None;
+        }
+        half(&sys.mem.palette, 2 * entry)
+    } else {
+        half(&sys.mem.vram, page + 2 * index)
+    };
+    Some(Pixel {
+        color,
+        layer: 4,
+        order: (sys.reg(0xc) & 3) * 8 + 3,
+        translucent: false,
+    })
+}
+
 fn contains(bounds: u16, point: usize) -> bool {
     let [start, end] = bounds.to_be_bytes().map(usize::from);
     if start <= end {
@@ -175,6 +206,9 @@ fn objects(sys: &System, y: usize, row: &mut [Sprite]) {
         let units = if wide { 2 } else { 1 };
         let stride = if display & 64 != 0 { w / 8 * units } else { 32 };
         let base = usize::from(c & 1023) & !(units - 1);
+        if display & 7 >= 3 && base < 512 {
+            continue;
+        }
         let order = (c >> 10 & 3) * 8;
         for i in 0..width {
             let x = (usize::from(b & 511) + i) & 511;
@@ -217,7 +251,7 @@ fn objects(sys: &System, y: usize, row: &mut [Sprite]) {
 }
 
 impl Renderer {
-    pub(super) fn tile_line(&mut self, sys: &System, y: usize, mode: u16) {
+    pub(super) fn compose_line(&mut self, sys: &System, y: usize, mode: u16) {
         objects(sys, y, &mut self.sprites);
         let backdrop = Pixel {
             color: half(&sys.mem.palette, 0),
@@ -225,22 +259,29 @@ impl Renderer {
             order: 32,
             translucent: false,
         };
-        let backgrounds = if mode == 1 { 3 } else { 4 };
+        let backgrounds = match mode {
+            0 => 0..4,
+            1 => 0..3,
+            3..=5 => 2..3,
+            _ => 0..0,
+        };
         for (x, out) in self.row.iter_mut().enumerate() {
             let sprite = self.sprites[x];
             let mask = window(sys, x, y, sprite.window);
             let mut top = sprite.pixel.filter(|_| mask & OBJ != 0).unwrap_or(backdrop);
             let mut lower = backdrop;
-            for bg in 0..backgrounds {
+            for bg in backgrounds.clone() {
                 if mask & (1 << bg) == 0 || self.enabled[bg] != ENABLED_MAX {
                     continue;
                 }
-                let pixel = if mode == 1 && bg == 2 {
-                    affine(
-                        sys,
-                        self.sx + self.dx * x as i32,
-                        self.sy + self.dy * x as i32,
-                    )
+                let pixel = if mode != 0 && bg == 2 {
+                    let sx = self.sx + self.dx * x as i32;
+                    let sy = self.sy + self.dy * x as i32;
+                    if mode == 1 {
+                        affine(sys, sx, sy)
+                    } else {
+                        bitmap(sys, mode, sx, sy)
+                    }
                 } else {
                     text(sys, bg as u32, x, y)
                 };

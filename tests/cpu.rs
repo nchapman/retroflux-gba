@@ -68,6 +68,22 @@ fn flags(gba: &Gba) -> u32 {
 }
 
 #[test]
+fn arm_compare_negative_sets_addition_flags_without_writing_a_result() {
+    for (value, expected) in [
+        (-129, FLAG_N),
+        (-128, FLAG_Z | FLAG_C),
+        (-127, FLAG_C),
+        (i32::MAX, FLAG_N | FLAG_V),
+    ] {
+        let mut gba = rom(&words(&[0xE370_0080])); // cmn r0, #128
+        gba.cpu.r[0] = value as u32;
+        step(&mut gba, 2);
+        assert_eq!(flags(&gba), expected, "operand {value}");
+        assert_eq!(gba.cpu.r[0], value as u32);
+    }
+}
+
+#[test]
 fn arm_compare_sets_carry_and_overflow() {
     // mov r0, #0x80000000; cmp r0, #1 (overflow, no borrow); cmp r0, r0;
     // cmp r0, #0 (negative, no overflow)

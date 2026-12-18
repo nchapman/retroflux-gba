@@ -144,12 +144,12 @@ fn vram_stall(sys: &System, wait: i64) -> i64 {
     (until - wait).max(0)
 }
 
-/// A firmware service's view of the bus: every access adds its wait to a
-/// running budget.
+/// Firmware accesses are untimed unless the service charges a stall budget.
 pub(crate) struct ServiceBus<'a> {
     cpu: &'a mut Cpu,
     sys: &'a mut System,
-    /// Bus waits charged so far.
+    timed: bool,
+    /// Cycles charged so far.
     pub(crate) cycles: i64,
 }
 
@@ -158,38 +158,64 @@ impl<'a> ServiceBus<'a> {
         Self {
             cpu,
             sys,
+            timed: false,
             cycles: 0,
         }
     }
 
+    pub(crate) fn timed(cpu: &'a mut Cpu, sys: &'a mut System) -> Self {
+        Self {
+            timed: true,
+            ..Self::new(cpu, sys)
+        }
+    }
+
     pub(crate) fn load32(&mut self, address: u32) -> u32 {
-        let (value, wait) = self.sys.service_load32(self.cpu, address);
-        self.cycles += wait;
-        value
+        if self.timed {
+            self.sys.load32(self.cpu, address, &mut self.cycles)
+        } else {
+            self.sys.read32(self.cpu, address)
+        }
     }
 
     pub(crate) fn load16(&mut self, address: u32) -> u16 {
-        let (value, wait) = self.sys.service_load16(self.cpu, address);
-        self.cycles += wait;
-        value as u16
+        if self.timed {
+            self.sys.load16(self.cpu, address, &mut self.cycles) as u16
+        } else {
+            self.sys.read16(self.cpu, address)
+        }
     }
 
     pub(crate) fn load8(&mut self, address: u32) -> u8 {
-        let (value, wait) = self.sys.service_load8(self.cpu, address);
-        self.cycles += wait;
-        value as u8
+        if self.timed {
+            self.sys.load8(self.cpu, address, &mut self.cycles) as u8
+        } else {
+            self.sys.read8(self.cpu, address)
+        }
     }
 
     pub(crate) fn store32(&mut self, address: u32, value: u32) {
-        self.cycles += self.sys.service_store32(self.cpu, address, value);
+        if self.timed {
+            self.sys.store32(self.cpu, address, value, &mut self.cycles);
+        } else {
+            self.sys.write32(self.cpu, address, value);
+        }
     }
 
     pub(crate) fn store16(&mut self, address: u32, value: u16) {
-        self.cycles += self.sys.service_store16(self.cpu, address, value);
+        if self.timed {
+            self.sys.store16(self.cpu, address, value, &mut self.cycles);
+        } else {
+            self.sys.write16(self.cpu, address, value);
+        }
     }
 
     pub(crate) fn store8(&mut self, address: u32, value: u8) {
-        self.cycles += self.sys.service_store8(self.cpu, address, value);
+        if self.timed {
+            self.sys.store8(self.cpu, address, value, &mut self.cycles);
+        } else {
+            self.sys.write8(self.cpu, address, value);
+        }
     }
 }
 
@@ -465,39 +491,6 @@ impl System {
         self.finish_store(cpu, address, wait, cycles);
     }
 
-    /// Firmware-service read: the value and the region's wait alone, without
-    /// the pipeline's fill cycles (a service accounts for those itself).
-    pub(crate) fn service_load32(&mut self, cpu: &Cpu, address: u32) -> (u32, i64) {
-        let (value, wait) = self.access32(cpu, address);
-        (value.rotate_right((address & 3) * 8), wait)
-    }
-
-    /// Firmware-service halfword read; see [`Self::service_load32`].
-    pub(crate) fn service_load16(&mut self, cpu: &Cpu, address: u32) -> (u32, i64) {
-        let (value, wait) = self.access16(cpu, address);
-        (value >> ((address & 1) * 8), wait)
-    }
-
-    /// Firmware-service byte read; see [`Self::service_load32`].
-    pub(crate) fn service_load8(&mut self, cpu: &Cpu, address: u32) -> (u32, i64) {
-        self.access8(cpu, address)
-    }
-
-    /// Firmware-service word write returning the region's wait alone.
-    pub(crate) fn service_store32(&mut self, cpu: &mut Cpu, address: u32, value: u32) -> i64 {
-        self.write32(cpu, address, value)
-    }
-
-    /// Firmware-service halfword write; see [`Self::service_store32`].
-    pub(crate) fn service_store16(&mut self, cpu: &mut Cpu, address: u32, value: u16) -> i64 {
-        self.write16(cpu, address, value)
-    }
-
-    /// Firmware-service byte write; see [`Self::service_store32`].
-    pub(crate) fn service_store8(&mut self, cpu: &mut Cpu, address: u32, value: u8) -> i64 {
-        self.write8(cpu, address, value)
-    }
-
     /// Non-sequential wait of a region for a 32-bit access (LDM/STM model).
     pub fn region_nonseq32(&self, region: u8) -> i64 {
         i64::from(self.mem.wait.nonseq32[region as usize])
@@ -638,6 +631,11 @@ impl System {
             ),
             8..=13 => {
                 let region = (address >> 24) as usize;
+                if self.mem.eeprom_port(address)
+                    && let Some(bit) = self.mem.save.read_serial(self.sys_time(cpu))
+                {
+                    return (u32::from(bit), i64::from(wait.nonseq16[region]));
+                }
                 (self.read_cart(address, 2), i64::from(wait.nonseq16[region]))
             }
             14..=15 => {
