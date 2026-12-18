@@ -1,0 +1,122 @@
+# Retroflux GBA architecture
+
+Build a deterministic Rust Game Boy Advance. Target the [pinned mGBA build](retroflux.toml)
+with external BIOS use disabled and no frame skipping. Start with one reviewed
+power-on route, Sonic Advance, then match all **29 frozen games (71,040
+frames)**. Expanding to 50 is follow-up work, not a prerequisite for starting.
+The starter bar and tone exercise the SDK only. A reference self-match is not
+candidate parity.
+
+## Boundaries
+
+Keep Retroflux GB's separation of native machine, SDK adapter and libretro
+export. Do not reuse the GB CPU, display schedule or boot state. Implement
+independently from documented hardware behavior and measured output, not by
+translating mGBA. Use [Retroflux's shared components](https://github.com/nchapman/retroflux/blob/e80aacb6fea08b72042d3a9702f03b9db8f9b959/docs/authoring-patterns.md)
+for codecs, inspection and conformance where useful.
+
+```text
+native tests ───────────────┐
+libretro → SDK adapter ─────┴─ Machine: power, reset, frame step, snapshots
+                               ├─ ARM7TDMI: ARM/Thumb pipeline and exceptions
+                               └─ System: timeline, bus, memory and I/O
+                                   ├─ DMA, timers, interrupts, keypad
+                                   ├─ PPU: raster, VRAM, palette and OAM
+                                   ├─ APU: PSG, Direct Sound FIFOs and mixer
+                                   └─ Game Pak: ROM, backup memory, peripherals
+```
+
+- **Boot and CPU.** Specify the no-external-BIOS reset state, entry PC, stack
+  banks, exception vectors and SWI behavior. Test ARM and Thumb execution,
+  state switches, flags, alignment, pipeline refills, IRQ entry and HALT with
+  small original programs. Implement BIOS services independently as needed;
+  don't distribute firmware or assume a skipped intro defines the boot state.
+- **Time and memory.** Use one integer timeline at 16,777,216 cycles/s. Charge
+  accesses by region, width and sequential status. Model Game Pak wait states
+  and prefetch, RAM mirrors, I/O side effects and open bus. Explicitly order
+  DMA, display events, timer overflows and IRQ sampling. CPU stalls don't
+  pause peripherals. Peeks and physical memory inspection never advance time.
+- **Video.** Model 228 lines × 1,232 cycles, including HBlank and VBlank;
+  visible output is 240×160. Start with mode 3 bitmap writes to prove the
+  path. Add tiled backgrounds, sprites, affine modes, priority, windows and
+  blending as the pilot needs them. Preserve register-write timing; don't
+  redraw a whole frame from end-of-frame state. Separate native colors from
+  the exported pixel format.
+- **Sound.** Schedule PSG and Direct Sound with the same clock. Timers feed
+  FIFO consumption and DMA refill requests. Separate synthesis from output
+  buffering; preserve sample phase and pending audio across calls. Measure
+  mGBA's actual stereo batches, not just its nominal 32,768 Hz rate.
+- **Host and state.** Latch host input for a step; implement active-low keys
+  and keypad IRQs in the guest. Keep host persistence distinct from snapshots.
+  Model SRAM, Flash and EEPROM protocols explicitly. Validate content, mode
+  and state version before committing a restore, including pending transfers,
+  timers, pipeline, raster and audio state. Treat RTC, sensors, link play and
+  special cartridges as separate scope until deterministic fixtures exist.
+
+## What the oracle changes
+
+These are constraints of the pinned [mGBA 0.10.5 libretro build](suites/gameplay/README.md),
+not claims about every GBA. All 29 lock entries share one effective option
+map. External BIOS, frameskip, Game Boy Player forcing and the audio low-pass
+filter are off. Idle optimization is `Remove Known`. Don't start by adding a
+loop skipper: first reproduce the visible behavior with ordinary execution.
+
+| Evidence from the pinned source | Design decision and first test |
+|---|---|
+| [Reset phase](https://github.com/mgba-emu/mgba/blob/26b7884bc25a5933960f3cdcd98bac1ae14d42e2/src/gba/video.c#L65-L79) and [frame completion](https://github.com/mgba-emu/mgba/blob/26b7884bc25a5933960f3cdcd98bac1ae14d42e2/src/gba/video.c#L167-L190) | Without an external BIOS the display starts at line 126, 117 cycles before the scheduled HBlank event. Frame completion occurs on entry to VBlank at line 160. Test the first partial interval separately from steady-state 280,896-cycle frames. |
+| [CPU run boundary](https://github.com/mgba-emu/mgba/blob/26b7884bc25a5933960f3cdcd98bac1ae14d42e2/src/gba/core.c#L719-L727) and [DMA service](https://github.com/mgba-emu/mgba/blob/26b7884bc25a5933960f3cdcd98bac1ae14d42e2/src/gba/dma.c#L243-L274) | A frontend step waits for a frame event with a safety bound. Keep absolute deadlines and carry instruction or transfer overrun forward. Test a DMA crossing VBlank, including when the CPU can next take an IRQ. |
+| [Timer overflow](https://github.com/mgba-emu/mgba/blob/26b7884bc25a5933960f3cdcd98bac1ae14d42e2/src/gba/timer.c#L13-L43) and [DMA triggers](https://github.com/mgba-emu/mgba/blob/26b7884bc25a5933960f3cdcd98bac1ae14d42e2/src/gba/dma.c#L112-L153) | Timer overflow, IRQ requests, cascades, FIFO reads and DMA compete on one timeline. Test coincident timer and blanking requests; never update audio once per frame. |
+| [Host input and output](https://github.com/mgba-emu/mgba/blob/26b7884bc25a5933960f3cdcd98bac1ae14d42e2/src/platform/libretro/libretro.c#L545-L651) | Apply input before execution. Compare visible 240×160 pixels, not row padding. The wrapper uses a moving average of available audio to decide how much to drain. Keep the pending stereo queue and drain history in shared presentation state, not the APU or a second export scheduler. |
+| [Save size](https://github.com/mgba-emu/mgba/blob/26b7884bc25a5933960f3cdcd98bac1ae14d42e2/src/platform/libretro/libretro.c#L1159-L1170) and [state API](https://github.com/mgba-emu/mgba/blob/26b7884bc25a5933960f3cdcd98bac1ae14d42e2/src/platform/libretro/libretro.c#L1015-L1054) | Autodetection can expose 128 KiB before the actual device is known. Don't infer a cartridge protocol from host buffer length. Test save ownership, machine restore and full-context replay independently. |
+
+**Measured startup target.** Lab replay of the frozen Sonic Advance, Double
+Dragon Advance and Kirby: Nightmare in Dream Land inputs yielded the same
+stereo frame counts: 80 on step 1, 545 on steps 2–8, 546 on steps 9–10 and
+32,448 total through step 60. Test counts before amplitudes, then require
+exact samples. These are regression observations, not a hard-coded schedule.
+
+**Game Pak coverage.** The frozen images span 4, 8 and 16 MiB. An inventory of
+embedded save-library markers found 18 EEPROM, 3 SRAM, 2 Flash (including
+Sonic Advance) and 6 without a recognized marker. These are leads, not device
+verdicts. Confirm with transactions and independent synthetic fixtures; no
+marker does not imply no backup storage.
+
+## Implementation order
+
+1. **Clock and bus first.** Give every access a timestamp, owner, address,
+   width and sequential flag. A central dispatcher advances to the next
+   deadline and arbitrates CPU/DMA access. Devices request work through the
+   dispatcher, never by recursively running one another. Pin same-cycle order
+   with collision tests. Start with a simple deterministic implementation.
+2. **First frame.** Bring up ARM reset, Thumb transitions, RAM and mode 3
+   with original tiny programs. Check boot phase, first pixel, AV metadata
+   and the audio-count target through both adapters. Add SWIs, timers, IRQs
+   and DMA in the order needed by the first divergence.
+3. **One complete route.** Match Sonic Advance through the Neo Green Hill
+   checkpoint at 1,620 and the endpoint at 1,920. Add tile, sprite, blending,
+   sound and cartridge behavior against specific failing tests. Don't wait
+   for a complete instruction set or every graphics mode to start comparing.
+4. **Broaden coverage.** Run the fast set after each fix, then all 29. Group
+   failures by the earliest observable disagreement. Add reset and restore
+   tests at pending DMA, IRQ and audio boundaries before optimizing.
+
+## Development loop
+
+1. Follow [gameplay verification](suites/gameplay/README.md). Confirm both
+   builds reproduce their own output. Keep the reviewed reference inputs fixed.
+2. Run `mise run check` and rebuild the configured candidate with
+   `cargo build --release --locked --workspace`. Lab runs the existing binary.
+3. Run `mise run lab -- --local retroflux.local.toml suite run --suite gba --case ID`
+   once the suite exists. Record the last match and first differing channel,
+   frame and values. Use bounded traces of cycle, PC, ARM/Thumb state, bus
+   owner, address, width, DMA, IRQ and raster position to narrow it down.
+   Candidate traces are clues, not proof of reference behavior.
+4. Add a failing synthetic test, fix the hardware behavior and replay the
+   pilot. Expand by observed device coverage, not per-game exceptions. Keep
+   performance optimizations behind differential tests.
+
+**Done for the declared scope:** every frozen case matches from cold load to
+its expected endpoint on video, audio, AV and shutdown with no blockers.
+Require ROM-free checks, native/export parity, reset, restore and persistence
+checks separately. Report the build, lock digest, coverage gaps and failures.
+No claim of physical hardware equivalence follows from these comparisons.

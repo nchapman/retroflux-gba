@@ -1,0 +1,535 @@
+{
+  "version": 1,
+  "reference_options": [
+    "mgba_use_bios=OFF",
+    "mgba_frameskip=0"
+  ],
+  "cases": [
+    {
+      "id": "sonic-advance",
+      "content": "roms/Sonic Advance (USA) (En,Ja).zip",
+      "recording": "recordings/sonic-advance.rfr",
+      "goal": "Play Sonic Advance. Press Start to skip logos and start, release between presses. Use A to confirm single player, Sonic and first zone. When the stage starts move right and jump with A to collect rings. Never pause during play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "right+a",
+        "down",
+        "b",
+        "left"
+      ],
+      "decisions": 64,
+      "hold": 30,
+      "compare": "video,audio,av",
+      "fast": true
+    },
+    {
+      "id": "super-mario-advance",
+      "content": "roms/Super Mario Advance (USA, Europe).zip",
+      "recording": "recordings/super-mario-advance.rfr",
+      "goal": "Play Super Mario Advance. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Move right. Jump with A and attack with right+B. On maps move to the first level, use A to enter, Up at doors. Choose an empty file and confirm defaults with A.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "right+a",
+        "right+b",
+        "up"
+      ],
+      "decisions": 32,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "wario-land-4",
+      "content": "roms/Wario Land 4 (USA, Europe).zip",
+      "recording": "recordings/wario-land-4.rfr",
+      "goal": "Play Wario Land 4. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Move right. Jump with A and attack with right+B. On maps move to the first level, use A to enter, Up at doors. Choose an empty file and confirm defaults with A.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "right+a",
+        "right+b",
+        "up"
+      ],
+      "decisions": 32,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "final-fight-one",
+      "content": "roms/Final Fight One (USA).zip",
+      "recording": "recordings/final-fight-one.rfr",
+      "goal": "Play Final Fight One. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Move right. Jump with A and attack with right+B.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "right+a",
+        "right+b"
+      ],
+      "decisions": 32,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "gradius-galaxies",
+      "content": "roms/Gradius Galaxies (USA).zip",
+      "recording": "recordings/gradius-galaxies.rfr",
+      "goal": "Play Gradius Galaxies. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Dodge enemies and fire repeatedly with A or B.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "left",
+        "right"
+      ],
+      "decisions": 32,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "iridion-3d",
+      "content": "roms/Iridion 3D (USA, Europe).zip",
+      "recording": "recordings/iridion-3d.rfr",
+      "goal": "Play Iridion 3D. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Dodge enemies and fire repeatedly with A or B.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "left",
+        "right"
+      ],
+      "decisions": 32,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "super-street-fighter-ii-turbo-revival",
+      "content": "roms/Super Street Fighter II Turbo - Revival (USA).zip",
+      "recording": "recordings/super-street-fighter-ii-turbo-revival.rfr",
+      "goal": "Play Super Street Fighter II Turbo - Revival. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Start a round and score. Confirm defaults with A. Use left and right to move and A or B for action.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "left",
+        "right",
+        "down"
+      ],
+      "decisions": 32,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "rayman-advance",
+      "content": "roms/Rayman Advance (USA) (En,Fr,De,Es,It).zip",
+      "recording": "recordings/rayman-advance.rfr",
+      "goal": "Play Rayman Advance. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Move right. Jump with A and attack with right+B. On maps move to the first level, use A to enter, Up at doors. Choose an empty file and confirm defaults with A.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "right+a",
+        "right+b",
+        "up"
+      ],
+      "decisions": 32,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "crash-bandicoot-2-n-tranced",
+      "content": "roms/Crash Bandicoot 2 - N-Tranced (USA).zip",
+      "recording": "recordings/crash-bandicoot-2-n-tranced.rfr",
+      "goal": "Play Crash Bandicoot 2 - N-Tranced. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Move right. Jump with A and attack with right+B. On maps move to the first level, use A to enter, Up at doors. Choose an empty file and confirm defaults with A.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right+a",
+        "right+b"
+      ],
+      "decisions": 32,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "metal-slug-advance",
+      "content": "roms/Metal Slug Advance (USA).zip",
+      "recording": "recordings/metal-slug-advance.rfr",
+      "goal": "Play Metal Slug Advance. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Move right. Jump with A and attack with right+B.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right+a",
+        "right+b"
+      ],
+      "decisions": 32,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "double-dragon-advance",
+      "content": "roms/Double Dragon Advance (USA).zip",
+      "recording": "recordings/double-dragon-advance.rfr",
+      "goal": "Play Double Dragon Advance. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Move right. Jump with A and attack with right+B.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right+a",
+        "right+b"
+      ],
+      "decisions": 32,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": true
+    },
+    {
+      "id": "r-type-iii-the-third-lightning",
+      "content": "roms/R-Type III - The Third Lightning (USA).zip",
+      "recording": "recordings/r-type-iii-the-third-lightning.rfr",
+      "goal": "Play R-Type III - The Third Lightning. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Dodge enemies and fire repeatedly with A or B.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right+a",
+        "right+b"
+      ],
+      "decisions": 32,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "tetris-worlds",
+      "content": "roms/Tetris Worlds (USA).zip",
+      "recording": "recordings/tetris-worlds.rfr",
+      "goal": "Play Tetris Worlds. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Start a round and score. Confirm defaults with A. Use left and right to move and A or B for action.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "down"
+      ],
+      "decisions": 32,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "mario-pinball-land",
+      "content": "roms/Mario Pinball Land (USA, Australia).zip",
+      "recording": "recordings/mario-pinball-land.rfr",
+      "goal": "Play Mario Pinball Land. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Start a round and score. Confirm defaults with A. Use left and right to move and A or B for action.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "down"
+      ],
+      "decisions": 32,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "earthworm-jim-2",
+      "content": "roms/Earthworm Jim 2 (USA).zip",
+      "recording": "recordings/earthworm-jim-2.rfr",
+      "goal": "Play Earthworm Jim 2. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Move right. Jump with A and attack with right+B.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right+a",
+        "right+b"
+      ],
+      "decisions": 32,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "klonoa-empire-of-dreams",
+      "content": "roms/Klonoa - Empire of Dreams (USA).zip",
+      "recording": "recordings/klonoa-empire-of-dreams.rfr",
+      "goal": "Play Klonoa - Empire of Dreams. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Move right. Jump with A and attack with right+B. On maps move to the first level, use A to enter, Up at doors. Choose an empty file and confirm defaults with A. Use Start to skip any cutscenes and A to advance dialogue and confirm default options, releasing between presses. Enter the first stage and move right and jump. Never pause after gameplay begins.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "right+a",
+        "right+b",
+        "up"
+      ],
+      "decisions": 48,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "ninja-five-0",
+      "content": "roms/Ninja Five-0 (USA).zip",
+      "recording": "recordings/ninja-five-0.rfr",
+      "goal": "Play Ninja Five-0. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Move right. Jump with A and attack with right+B. Use Start to skip any cutscenes and A to advance dialogue and confirm default options, releasing between presses. Enter the first stage and move right and jump. Never pause after gameplay begins.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "right+a",
+        "right+b"
+      ],
+      "decisions": 48,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "teenage-mutant-ninja-turtles",
+      "content": "roms/Teenage Mutant Ninja Turtles (USA).zip",
+      "recording": "recordings/teenage-mutant-ninja-turtles.rfr",
+      "goal": "Play Teenage Mutant Ninja Turtles. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Move right. Jump with A and attack with right+B. Use Start to skip any cutscenes and A to advance dialogue and confirm default options, releasing between presses. Enter the first stage and move right and jump. Never pause after gameplay begins.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "right+a",
+        "right+b"
+      ],
+      "decisions": 48,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "mario-kart-super-circuit",
+      "content": "roms/Mario Kart - Super Circuit (USA).zip",
+      "recording": "recordings/mario-kart-super-circuit.rfr",
+      "goal": "Play Mario Kart - Super Circuit. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Confirm default race, vehicle and first track with A. Hold A to accelerate and steer. Confirm the name with Start, confirm all menus by pressing and releasing A. Select a race and hold A to accelerate on track.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "left+a",
+        "right+a",
+        "right"
+      ],
+      "decisions": 48,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "super-mario-advance-2-super-mario-world",
+      "content": "roms/Super Mario Advance 2 - Super Mario World (USA, Australia).zip",
+      "recording": "recordings/super-mario-advance-2-super-mario-world.rfr",
+      "goal": "Play Super Mario Advance 2 - Super Mario World. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Move right. Jump with A and attack with right+B. On maps move to the first level, use A to enter, Up at doors. Choose an empty file and confirm defaults with A. Close the menu with A. On the world map select Yoshi Island 2 with A. Walk right and jump with A during the level.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "right+a",
+        "right+b",
+        "up"
+      ],
+      "decisions": 48,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "kirby-nightmare-in-dream-land",
+      "content": "roms/Kirby - Nightmare in Dream Land (USA).zip",
+      "recording": "recordings/kirby-nightmare-in-dream-land.rfr",
+      "goal": "Play Kirby - Nightmare in Dream Land. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Move right. Jump with A and attack with right+B. On maps move to the first level, use A to enter, Up at doors. Choose an empty file and confirm defaults with A. Go LEFT until centered on the first orange door with number 1 in Vegetable Valley. Press Up to enter. Move right and attack with B.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "right+a",
+        "right+b",
+        "up",
+        "left"
+      ],
+      "decisions": 48,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": true
+    },
+    {
+      "id": "kirby-the-amazing-mirror",
+      "content": "roms/Kirby & The Amazing Mirror (USA).zip",
+      "recording": "recordings/kirby-the-amazing-mirror.rfr",
+      "goal": "Play Kirby & The Amazing Mirror. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Move right. Jump with A and attack with right+B. On maps move to the first level, use A to enter, Up at doors. Choose an empty file and confirm defaults with A. Proceed right, jump over obstacles, use Up for doors and A to confirm text. Use B to inhale enemies.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "right+a",
+        "right+b",
+        "up"
+      ],
+      "decisions": 48,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "bubble-bobble-old-new",
+      "content": "roms/Bubble Bobble - Old & New (USA).zip",
+      "recording": "recordings/bubble-bobble-old-new.rfr",
+      "goal": "Play Bubble Bobble - Old & New. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Start a round and score. Confirm defaults with A. Use left and right to move and A or B for action. Skip intro with Start. Release and confirm with A. Move right, jump with A, attack with B. Do not pause once playing.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right+a",
+        "right+b"
+      ],
+      "decisions": 48,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "earthworm-jim",
+      "content": "roms/Earthworm Jim (USA, Europe).zip",
+      "recording": "recordings/earthworm-jim.rfr",
+      "goal": "Play Earthworm Jim. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Move right. Jump with A and attack with right+B. Skip intro with Start. Release and confirm with A. Move right, jump with A, attack with B. Do not pause once playing.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right+a",
+        "right+b"
+      ],
+      "decisions": 48,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "super-puzzle-fighter-ii",
+      "content": "roms/Super Puzzle Fighter II (USA) (Rev 1).zip",
+      "recording": "recordings/super-puzzle-fighter-ii.rfr",
+      "goal": "Play Super Puzzle Fighter II. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Start a round and score. Confirm defaults with A. Use left and right to move and A or B for action. Skip intro with Start. Release and confirm with A. Move right, jump with A, attack with B. Do not pause once playing.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "down",
+        "right+a",
+        "right+b"
+      ],
+      "decisions": 48,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "astro-boy-omega-factor",
+      "content": "roms/Astro Boy - Omega Factor (USA) (En,Ja,Fr,De,Es,It).zip",
+      "recording": "recordings/astro-boy-omega-factor.rfr",
+      "goal": "Play Astro Boy - Omega Factor. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Move right. Jump with A and attack with right+B. Use Start to skip any cutscenes and A to advance dialogue and confirm default options, releasing between presses. Enter the first stage and move right and jump. Never pause after gameplay begins.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "right+a",
+        "right+b"
+      ],
+      "decisions": 56,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "gunstar-super-heroes",
+      "content": "roms/Gunstar Super Heroes (USA).zip",
+      "recording": "recordings/gunstar-super-heroes.rfr",
+      "goal": "Play Gunstar Super Heroes. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Move right. Jump with A and attack with right+B. Use Start to skip any cutscenes and A to advance dialogue and confirm default options, releasing between presses. Enter the first stage and move right and jump. Never pause after gameplay begins.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "right+a",
+        "right+b"
+      ],
+      "decisions": 56,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "rayman-3",
+      "content": "roms/Rayman 3 (USA) (En,Fr,Es).zip",
+      "recording": "recordings/rayman-3.rfr",
+      "goal": "Play Rayman 3. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Move right. Jump with A and attack with right+B. On maps move to the first level, use A to enter, Up at doors. Choose an empty file and confirm defaults with A. Use Start to skip any cutscenes and A to advance dialogue and confirm default options, releasing between presses. Enter the first stage and move right and jump. Never pause after gameplay begins.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "right+a",
+        "right+b",
+        "up"
+      ],
+      "decisions": 56,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    },
+    {
+      "id": "dragon-ball-advanced-adventure",
+      "content": "roms/Dragon Ball - Advanced Adventure (USA).zip",
+      "recording": "recordings/dragon-ball-advanced-adventure.rfr",
+      "goal": "Play Dragon Ball - Advanced Adventure. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Move right. Jump with A and attack with right+B. Use Start to skip any cutscenes and A to advance dialogue and confirm default options, releasing between presses. Enter the first stage and move right and jump. Never pause after gameplay begins.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "right+a",
+        "right+b"
+      ],
+      "decisions": 56,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false
+    }
+  ]
+}
