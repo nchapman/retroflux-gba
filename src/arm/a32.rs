@@ -61,7 +61,7 @@ pub fn step(cpu: &mut Cpu, sys: &mut System) {
         5 => branch(cpu, sys, opcode, &mut cycles),
         // Coprocessor loads, stores and register transfers have no effect.
         6 => {}
-        _ if opcode & 0x0100_0000 != 0 => cpu.raise_swi(sys),
+        _ if opcode & 0x0100_0000 != 0 => sys.swi(cpu, (opcode >> 16) as u8),
         _ => {}
     }
     cpu.cycles += cycles;
@@ -202,7 +202,7 @@ fn apply_flags(
 }
 
 fn has_spsr(cpu: &Cpu) -> bool {
-    !matches!(cpu.mode(), MODE_SYSTEM | MODE_USER)
+    !matches!(cpu.privilege_mode(), MODE_SYSTEM | MODE_USER)
 }
 
 fn psr_transfer(cpu: &mut Cpu, sys: &mut System, opcode: u32) {
@@ -234,7 +234,7 @@ fn psr_transfer(cpu: &mut Cpu, sys: &mut System, opcode: u32) {
     if mask & PSR_STATE != 0 {
         cpu.cpsr = (cpu.cpsr & !PSR_STATE) | (operand & PSR_STATE);
     }
-    if cpu.mode() != MODE_USER && mask & PSR_MODE != 0 {
+    if cpu.privilege_mode() != MODE_USER && mask & PSR_MODE != 0 {
         let mode = (operand & 0xF) | 0x10;
         cpu.set_privilege_mode(mode);
         cpu.cpsr = (cpu.cpsr & !PSR_MODE) | (operand & PSR_MODE);

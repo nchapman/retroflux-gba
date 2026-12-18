@@ -97,18 +97,58 @@ Read (`gba.c` `_triggerIRQ`, `GBAHalt`, `GBATestIRQ`, `GBAProcessEvents`;
   if IE & IF is still non-zero. A handler that never acknowledges IF is
   re-entered continuously; real games acknowledge IF, so this is not visible
   in the suite.
+- The bank switch on an exception return is driven by the mode the core is
+  actually in, which it tracks separately from the CPSR mode bits: the SPSR
+  is copied into the CPSR first and the mode is then re-applied against the
+  live bank (`arm.c` `ARMSetPrivilegeMode`, `GBAReadCPSR`). Keying the switch
+  on the CPSR bits skips it and leaves the IRQ stack and link register in the
+  interrupted mode.
 - IF bits are never cleared by hardware; only IF writes clear them.
 - HALTCNT sets the halted flag and makes the next event the current time. While
   halted the CPU skips to each event; if IME or IE is clear it stops being
   polled until the next write.
-- SWIs are taken as ARM exceptions to the built-in BIOS image. Its dispatcher
-  preserves r2 and r4–r11 only; r0, r1, r3 and r12 are clobbered across a SWI,
-  matching the AAPCS scratch convention. SWI numbers for ARM `swi` are taken
-  from bits 16–23 of the comment field; use Thumb SWIs.
-- The BIOS `IntrWait` (SWI 4/5) is the standard algorithm: clear the requested
-  bits in `[0x03007FF8]`, halt, then loop with IME cleared and set around the
-  flag check. It returns once per VBlank IRQ when a handler sets the flag
-  (`tests/probes/intrwait.s`: red at pixel (10,10) equals the frame number).
+- **Byte stores to I/O are discarded.** `GBAIOWrite8` is called with the
+  address masked to 24 bits (region bits intact) and returns for anything
+  above `SIZE_IO`, so no 8-bit I/O write reaches a register (read; the
+  `intrwait` probe only matches with this in place). Games and the firmware
+  that use `strb` on HALTCNT or IME therefore have no effect: SWI Halt and
+  the firmware's `IntrWait` never halt, and `IntrWait` busy-polls the flag
+  word at 0x03007FF8 with IME untouched. Only halfword and word stores reach
+  the registers (a halfword store of POSTFLG/0x8000 halts from BIOS code).
+
+## Firmware services
+
+Read (`gba.c` `GBASwi`, `bios.c`, `hle-bios.s`) and confirmed with the
+`intrwait`, `irqonly` and `spin` probes:
+
+- Without a BIOS file the oracle maps a built-in firmware image of a few
+  hundred bytes (`hle-bios.s`). SWIs are taken as ARM exceptions into it. Its
+  dispatcher reads the service number from the instruction stream (the byte
+  before the return address: the Thumb immediate, or ARM bits 16–23),
+  switches to System mode keeping the caller's I bit and jumps through a
+  table. It preserves r2 and r4–r11 only; r0, r1, r3 and r12 are clobbered
+  across a SWI, matching the AAPCS scratch convention.
+- The IRQ vector trampoline pushes r0–r3, r12 and lr and calls the handler
+  word at 0x03007FFC; a handler returns with `bx lr`. SWI Halt, IntrWait,
+  VBlankIntrWait, CpuSet, CpuFastSet and SoundDriverGetJumpList run as ARM
+  code with real timing; a CpuSet source below 0x02000000 returns at once.
+- Every other service returns from the dispatcher to a high-level call that
+  charges `45 + nonseq16` cycles (the fetch of the service number) plus the
+  return fetches (ARM: nonseq32 + seq32; Thumb: nonseq16 + seq16), and leaves
+  `mov r2, #4` (`0xE3A02004`) prefetched for the return path.
+- Div, DivARM, Sqrt, ArcTan and ArcTan2 also produce the routine's own cycle
+  count. At 18 or more, the firmware's stall loop burns it: 18 are dropped,
+  the remainder modulo 4 is charged inline, and a nested `swi 0xF00000` loads
+  the rest into r11 for a four-cycle loop. Below 18 the count is charged
+  inline. ArcTan leaves intermediate products in r1 and r3, ArcTan2 in r1
+  with r3 = 0x170; CpuSet leaves r3 = 0x170 too.
+- SoftReset resets the three stacks, clears the IWRAM tail and restarts at
+  the entry point (EWRAM when the multiboot flag at 0x03007FFA is set).
+  RegisterRamReset writes DISPCNT 0x80 and clears the selected memories.
+  Stop only forces an event service. GetBiosCheckSum returns 0xBAAE187F,
+  r1 = 1, r3 = 0x4000. The affine, unpacking, unfiltering and decompression
+  services are high-level calls that transform memory in place and charge
+  only the call (LZ77 additionally a stall proportional to its loads).
 
 ## ROM loading heuristic
 

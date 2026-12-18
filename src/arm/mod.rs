@@ -75,6 +75,9 @@ pub struct Cpu {
     banks: Banks,
     /// Current program status register.
     pub cpsr: u32,
+    /// Privilege mode whose register bank is live; the CPSR mode bits may be
+    /// written before the bank switch happens.
+    privilege: u32,
     /// Saved status of the current mode's bank.
     pub spsr: u32,
     /// Prefetch queue: the instruction about to execute and the word after it.
@@ -100,6 +103,7 @@ impl Cpu {
             r: [0; 16],
             banks: Banks::default(),
             cpsr: MODE_SYSTEM,
+            privilege: MODE_SYSTEM,
             spsr: 0,
             prefetch: [0; 2],
             active_region: 0,
@@ -123,15 +127,14 @@ impl Cpu {
         self.cpsr & PSR_T != 0
     }
 
-    /// CPSR of the current mode's saved status (SPSR) bank.
+    /// Mode field of the CPSR.
     pub fn mode(&self) -> u32 {
         self.cpsr & PSR_MODE
     }
 
-    /// Mode field with User reported as System, its register bank.
+    /// Privilege mode whose register bank is live.
     pub fn privilege_mode(&self) -> u32 {
-        let mode = self.mode();
-        if mode == MODE_USER { MODE_SYSTEM } else { mode }
+        self.privilege
     }
 
     fn bank(mode: u32) -> usize {
@@ -145,9 +148,11 @@ impl Cpu {
         }
     }
 
-    /// Switch banked registers and SPSR for a new privilege mode.
+    /// Switch banked registers and SPSR for a new privilege mode. The CPSR
+    /// mode bits are the caller's to update.
     pub(crate) fn set_privilege_mode(&mut self, mode: u32) {
-        let current = self.mode();
+        let current = self.privilege;
+        self.privilege = mode;
         if mode == current {
             return;
         }
@@ -168,12 +173,11 @@ impl Cpu {
             self.banks.spsr[old_bank] = self.spsr;
             self.spsr = self.banks.spsr[new_bank];
         }
-        self.cpsr = (self.cpsr & !PSR_MODE) | mode;
     }
 
     /// Switch execution state. Ends the current run segment so pending events
     /// are serviced at the mode boundary.
-    fn set_execution_mode(&mut self, thumb: bool) {
+    pub(crate) fn set_execution_mode(&mut self, thumb: bool) {
         if thumb == self.thumb() {
             return;
         }
@@ -221,6 +225,7 @@ impl Cpu {
     fn raise_exception(&mut self, sys: &mut System, vector: u32, link: u32, mode: u32) {
         let cpsr = self.cpsr;
         self.set_privilege_mode(mode);
+        self.cpsr = (self.cpsr & !PSR_MODE) | mode;
         self.r[LR] = link;
         self.set_execution_mode(false);
         self.cycles += self.write_pc(sys, vector);

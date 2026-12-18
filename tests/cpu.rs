@@ -2,8 +2,10 @@
 //! cartridge whose entry branches to code at 0x080000C0, steps the machine and
 //! checks registers, flags or memory.
 
-use native_retroflux_gba::arm::{self, FLAG_C, FLAG_N, FLAG_V, FLAG_Z, MODE_UNDEFINED, PSR_I};
-use native_retroflux_gba::gba::Gba;
+use native_retroflux_gba::arm::{
+    self, FLAG_C, FLAG_N, FLAG_V, FLAG_Z, MODE_SYSTEM, MODE_UNDEFINED, PSR_I,
+};
+use native_retroflux_gba::gba::{Gba, io};
 
 const ENTRY: u32 = 0x0800_00C0;
 
@@ -181,4 +183,91 @@ fn thumb_long_branch_links_and_lands() {
     step(&mut gba, 7);
     assert_eq!(gba.cpu.r[0], 1);
     assert_eq!(gba.cpu.r[14], ENTRY + 13);
+}
+
+#[test]
+fn thumb_conditional_branch_tests_flags() {
+    // movs r0, #1; cmp r0, #1; bne over `movs r1, #0xAA`; movs r2, #0x55
+    let mut gba = thumb_rom(&[], &[0x2001, 0x2801, 0xD100, 0x21AA, 0x2255, 0xE7FE]);
+    step(&mut gba, 8);
+    assert_eq!((gba.cpu.r[1], gba.cpu.r[2]), (0xAA, 0x55));
+    // cmp r0, #2 leaves Z clear: the same branch is taken.
+    let mut gba = thumb_rom(&[], &[0x2001, 0x2802, 0xD100, 0x21AA, 0x2255, 0xE7FE]);
+    step(&mut gba, 8);
+    assert_eq!((gba.cpu.r[1], gba.cpu.r[2]), (0, 0x55));
+}
+
+#[test]
+fn thumb_register_offset_halfword_and_sign_extended_accesses() {
+    // ldr r0, [pc, #8]; ldr r2, [pc, #12]; b over the literals 0x02000000 and 4;
+    // ldr r1, [pc, #12]; nop; strh r1, [r0, r2]; ldrh r3, [r0, r2];
+    // ldrsb r4, [r0, r2]; ldrsh r5, [r0, r2]; spin. Literal 0x805A at the end.
+    let mut gba = thumb_rom(
+        &[],
+        &[
+            0x4802, 0x4A03, 0xE006, 0x46C0, 0x0000, 0x0000, 0x0000, 0x0200, 0x0004, 0x0000, 0x4903,
+            0x46C0, 0x5281, 0x5A83, 0x5684, 0x5E85, 0xE7FE, 0x46C0, 0x805A, 0x0000,
+        ],
+    );
+    step(&mut gba, 12);
+    let r = &gba.cpu.r;
+    assert_eq!(gba.sys.mem.ewram[4..6], [0x5A, 0x80]);
+    assert_eq!((r[1], r[3]), (0x805A, 0x805A));
+    assert_eq!((r[4], r[5]), (0x5A, 0xFFFF_805A));
+}
+
+#[test]
+fn thumb_undefined_opcodes_trap() {
+    // 0xE800 is in the undefined range above the unconditional branches.
+    let mut gba = thumb_rom(&[], &[0xE800]);
+    step(&mut gba, 4);
+    let cpu = &gba.cpu;
+    assert_eq!(cpu.mode(), MODE_UNDEFINED);
+    assert_eq!(cpu.r[14], ENTRY + 10);
+    assert_eq!(cpu.r[15], 0x08);
+    assert_ne!(cpu.cpsr & PSR_I, 0);
+}
+
+#[test]
+fn io_register_bytes_are_dropped_but_halfwords_land() {
+    // mov r1, #0x04000000; mov r0, #1; mov r2, #0x208; strb r0, [r1, r2];
+    // strh r0, [r1, r2]
+    let mut gba = rom(&words(&[
+        0xE3A0_1301,
+        0xE3A0_0001,
+        0xE3A0_2F82,
+        0xE7C1_0002,
+        0xE181_00B2,
+    ]));
+    step(&mut gba, 5);
+    assert_eq!(gba.sys.reg(io::IME), 0);
+    step(&mut gba, 1);
+    assert_eq!(gba.sys.reg(io::IME), 1);
+}
+
+#[test]
+fn irq_return_restores_the_interrupted_mode_bank() {
+    // Nops, with a `bx lr` handler reached through the IWRAM vector: the
+    // firmware's `subs pc, lr, #4` must bring back the System SP and LR.
+    let mut code = vec![0xE1A0_0000; 32];
+    code[16] = 0xE12F_FF1E;
+    let mut gba = rom(&words(&code));
+    gba.sys.mem.iwram[0x7FFC..0x8000].copy_from_slice(&(ENTRY + 0x40).to_le_bytes());
+    gba.cpu.r[13] = 0x0300_7E00;
+    gba.cpu.r[14] = 0x0800_0123;
+    step(&mut gba, 3);
+    let interrupted = gba.cpu.r[15];
+    gba.cpu.raise_irq(&mut gba.sys);
+    for _ in 0..20 {
+        step(&mut gba, 1);
+        if gba.cpu.r[15] == interrupted && gba.cpu.mode() == MODE_SYSTEM {
+            break;
+        }
+    }
+    let cpu = &gba.cpu;
+    assert_eq!(cpu.mode(), MODE_SYSTEM);
+    assert_eq!(cpu.r[15], interrupted);
+    assert_eq!(cpu.r[13], 0x0300_7E00);
+    assert_eq!(cpu.r[14], 0x0800_0123);
+    assert_eq!(cpu.cpsr, MODE_SYSTEM | FLAG_C);
 }

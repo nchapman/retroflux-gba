@@ -14,7 +14,7 @@ use sha2::{Digest, Sha256};
 
 /// Probes whose frames the machine reproduces. Add a probe here once it
 /// matches; a probe listed but not matching fails the test.
-const MATCHING: [&str; 3] = ["colors", "reset_regs", "spin"];
+const MATCHING: [&str; 5] = ["colors", "reset_regs", "spin", "intrwait", "irqonly"];
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

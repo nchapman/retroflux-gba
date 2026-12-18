@@ -36,11 +36,11 @@ pub fn step(cpu: &mut Cpu, sys: &mut System) {
     match opcode >> 13 {
         0 => shift_or_add_sub(cpu, opcode, &mut cycles, sys),
         1 => immediate_op(cpu, opcode),
-        2 => match opcode >> 11 & 3 {
+        2 if opcode & 0x1000 != 0 => load_store_register(cpu, sys, opcode, &mut cycles),
+        2 => match opcode >> 10 & 3 {
             0 => alu(cpu, sys, opcode, &mut cycles),
             1 => high_register(cpu, sys, opcode, &mut cycles),
-            2 => load_pc_relative(cpu, sys, opcode, &mut cycles),
-            _ => load_store_register(cpu, sys, opcode, &mut cycles),
+            _ => load_pc_relative(cpu, sys, opcode, &mut cycles),
         },
         3 => load_store_immediate(cpu, sys, opcode, &mut cycles),
         4 => halfword_or_stack(cpu, sys, opcode, &mut cycles),
@@ -51,14 +51,19 @@ pub fn step(cpu: &mut Cpu, sys: &mut System) {
                 misc(cpu, sys, opcode, &mut cycles);
             }
         }
+        6 if opcode & 0x1000 != 0 => {
+            conditional(cpu, sys, (opcode >> 8 & 0xF) as u8, opcode, &mut cycles)
+        }
         6 => block_transfer(cpu, sys, opcode, &mut cycles),
         7 => match opcode >> 12 {
             0xF => long_branch(cpu, sys, opcode, &mut cycles),
+            0xE if opcode & 0x0800 != 0 => cpu.raise_undefined(sys),
             0xE => {
                 let offset = branch_offset(opcode & 0x7FF) as u32;
                 cycles += cpu.write_pc(sys, cpu.r[PC].wrapping_add(offset));
             }
-            _ => conditional(cpu, sys, (opcode >> 8 & 0xF) as u8, opcode, &mut cycles),
+            // Unreachable: the opcode is masked to 16 bits.
+            _ => {}
         },
         // Unreachable: the opcode is masked to 16 bits.
         _ => {}
@@ -321,8 +326,8 @@ fn transfer_word_byte(
 }
 
 fn halfword_or_stack(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
-    let rd = (opcode >> 8 & 7) as usize;
     if opcode & 0x1000 == 0 {
+        let rd = (opcode & 7) as usize;
         let address = cpu.r[(opcode >> 3 & 7) as usize].wrapping_add((opcode >> 6 & 0x1F) << 1);
         if opcode & 0x0800 != 0 {
             cpu.r[rd] = sys.load16(cpu, address, cycles);
@@ -330,6 +335,7 @@ fn halfword_or_stack(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut 
             sys.store16(cpu, address, cpu.r[rd] as u16, cycles);
         }
     } else {
+        let rd = (opcode >> 8 & 7) as usize;
         let address = cpu.r[SP].wrapping_add((opcode & 0xFF) << 2);
         if opcode & 0x0800 != 0 {
             cpu.r[rd] = sys.load32(cpu, address, cycles);
@@ -432,7 +438,7 @@ fn block_transfer(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64
 fn conditional(cpu: &mut Cpu, sys: &mut System, condition: u8, opcode: u32, cycles: &mut i64) {
     let offset = (opcode as u8 as i8 as i32) << 1;
     match condition {
-        0xF => cpu.raise_swi(sys),
+        0xF => sys.swi(cpu, opcode as u8),
         0xE => cpu.raise_undefined(sys),
         _ if cpu.condition(condition) => {
             *cycles += cpu.write_pc(sys, cpu.r[PC].wrapping_add(offset as u32))

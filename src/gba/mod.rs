@@ -7,6 +7,7 @@
 //! bound. Device callbacks see their lateness so they can keep their periods
 //! absolute.
 
+pub mod bios;
 pub mod bus;
 pub mod dma;
 pub mod io;
@@ -77,6 +78,8 @@ pub struct System {
     pub bus: u32,
     /// Last word prefetched from the firmware before leaving its region.
     pub bios_prefetch: u32,
+    /// Cycle budget a stalling firmware service still owes.
+    pub bios_stall: i32,
     /// Program counter of the last prefetch-buffer model update.
     pub last_prefetched_pc: u32,
     /// CPU halted by HALTCNT until an interrupt request.
@@ -100,8 +103,10 @@ impl System {
     /// A machine at the firmware hand-off for a cartridge image (empty for
     /// none).
     pub fn new(rom: Vec<u8>) -> Self {
+        let mut mem = Memory::new(rom);
+        mem.bios.copy_from_slice(bios::image());
         let mut sys = Self {
-            mem: Memory::new(rom),
+            mem,
             timeline: Timeline::new(),
             regs: [0; IO_SIZE / 2],
             video: video::Video::new(),
@@ -109,6 +114,7 @@ impl System {
             dma: dma::Dma::default(),
             bus: 0,
             bios_prefetch: 0,
+            bios_stall: 0,
             last_prefetched_pc: 0,
             halted: false,
             early_exit: false,
@@ -198,6 +204,12 @@ impl System {
         let flags = self.reg(io::IF) | irq;
         self.set_reg(io::IF, flags);
         self.test_irq(late);
+    }
+
+    /// Perform a firmware service: a high-level call, or the exception the
+    /// firmware image handles.
+    pub fn swi(&mut self, cpu: &mut Cpu, immediate: u8) {
+        bios::swi(cpu, self, immediate);
     }
 
     /// Arm the IRQ event when IE and IF overlap. The delay is measured from

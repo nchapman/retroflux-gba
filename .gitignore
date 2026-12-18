@@ -25,3 +25,7 @@ mise.local.toml
 *.rfm
 *.rfr
 *.rft
+
+# Local agent session state and Python bytecode caches.
+.pi/
+__pycache__/
