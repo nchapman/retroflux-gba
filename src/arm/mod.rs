@@ -73,6 +73,8 @@ pub struct Cpu {
     /// General registers r0–r15 of the current bank.
     pub r: [u32; 16],
     banks: Banks,
+    /// Low registers, flags and branch PC on the preceding RAM poll.
+    poll: Option<([u32; 8], u32, u32)>,
     /// Current program status register.
     pub cpsr: u32,
     /// Privilege mode whose register bank is live; the CPSR mode bits may be
@@ -102,6 +104,7 @@ impl Cpu {
         let mut cpu = Self {
             r: [0; 16],
             banks: Banks::default(),
+            poll: None,
             cpsr: MODE_SYSTEM,
             privilege: MODE_SYSTEM,
             spsr: 0,
@@ -208,6 +211,7 @@ impl Cpu {
     /// non-sequential plus sequential fetch of the new region.
     pub(crate) fn write_pc(&mut self, sys: &mut System, address: u32) -> i64 {
         let width = self.width();
+        self.poll = None;
         let pc = address & !(width - 1);
         let (nonseq, seq) = sys.set_active_region(self, pc);
         self.prefetch[0] = sys.fetch(self, pc);

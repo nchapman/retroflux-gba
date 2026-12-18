@@ -86,7 +86,8 @@ impl Audio {
             }
         }
         match address {
-            0x60 | 0x62..=0x65 => self.pulses[0].write(time, address.wrapping_sub(0x62), value),
+            0x60 => self.pulses[0].write_sweep(time, value),
+            0x62..=0x65 => self.pulses[0].write(time, address - 0x62, value),
             0x68..=0x69 => self.pulses[1].write(time, address - 0x68, value),
             0x6c..=0x6d => self.pulses[1].write(time, address - 0x6a, value),
             0x80 => self.routing = self.routing & 0xff00 | u16::from(value),
@@ -106,6 +107,9 @@ impl Audio {
         if let Some(step) = &mut self.sequencer_step {
             *step = (*step + 1) & 7;
             self.wave.level(time);
+            if *step & 3 == 3 {
+                self.pulses[0].clock_sweep(time);
+            }
             for pulse in &mut self.pulses {
                 pulse.level(time);
                 if *step == 0 {

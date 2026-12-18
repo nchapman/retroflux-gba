@@ -30,6 +30,7 @@ const MATCHING: &[&str] = &[
     "spin",
     "intrwait",
     "irqonly",
+    "irqbus",
     "ldmstall",
 ];
 
@@ -86,6 +87,14 @@ fn audio_digest(name: &str) -> String {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
+}
+
+#[test]
+fn zero_period_sweep_keeps_the_trigger_frequency() {
+    assert_eq!(
+        audio_digest("sweepzero"),
+        "d7982eda614a8e91dc2e026f53ccbb1b22048803241b0c380cf1379c291eac69"
+    );
 }
 
 #[test]

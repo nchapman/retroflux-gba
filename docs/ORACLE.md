@@ -245,16 +245,41 @@ reach:
 
 ## Cartridge and execution timing
 
+- `irqbus` exposes protected firmware reads byte by byte after returning
+  from a VBlank IRQ (`0xE55EC002`) and a stalling Div SWI (`0xE3A02004`).
+  The pipeline fetches these words past the respective return instructions;
+  they are bus values, not executed instructions. Zero padding instead can
+  change branches and multiply timings long before an audio difference.
 - DMA3 halfword packets clock EEPROM on bit zero. The 9/17-clock reads and
   73/81-clock writes distinguish short and long addresses. The programming
   interval is 115,000 cycles from the last data bit, not the stop clock.
   A read returns four dummy zeroes before the 64 data bits. The EEPROM
   tests cover both address lengths, polling, reset and cartridge decoding.
-- When IRQ entry and DMA start share a deadline, the pipeline refill has
-  already advanced the CPU relative to the scheduler. Timestamp the start
-  of the transfer with that elapsed time included.
+- When IRQ entry precedes a DMA start or display edge in one scheduler
+  batch, the pipeline refill has already advanced the CPU. Include that
+  elapsed time in the transfer start and the next display deadline.
+- The reference can sleep on a Thumb IRQ flag wait. A trace showed two
+  taken loop branches followed by a halt at the load until the interrupt.
+  Recognize stable masked halfword waits in IWRAM, not game addresses.
+  Keep executing if registers change, DMA can write RAM, interrupts are
+  masked, the VBlank IRQ source is off, or the load polls I/O or external
+  RAM. Skipping ordinary loops
+  changes instruction overrun at timer deadlines and therefore samples.
+- Halfword writes to the first cartridge window do not incur a ROM read
+  wait. The debug-port unlock store at `0x09FE2FFE` exposed four extra
+  cycles per store with the default WAITCNT. This is a timing correction,
+  not an implementation of the debug print buffer.
+- A zero DMA count encodes the channel maximum even before software first
+  writes the count. A parallel save read before any unlock selects SRAM
+  with erased (`0xFF`) bytes; serial EEPROM remains mutually exclusive.
 - LZ77 charges full loads and stores, including fetch and prefetch effects,
   rather than only region waits. Other unpacking calls remain untimed.
+- Pulse 1 clocks its frequency sweep twice per eight sequencer steps. Keep
+  a shadow divider for the next overflow check. A stopped pulse retains its
+  last DAC sample, while a silent pulse with no pending envelope rise defers
+  phase advancement until a register write. `sweepzero` confirms that a
+  zero period with nonzero shift does not sweep on every clock: the initial
+  overflow check still applies, but there are no periodic pitch changes.
 - ARM `CMN` sets flags as an addition without storing the result. Check
   carry and overflow separately, especially around negative clipping limits.
 

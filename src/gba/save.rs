@@ -51,7 +51,11 @@ impl Save {
     }
 
     /// Read a byte from the selected bank or the identification registers.
-    pub fn read(&self, address: u32, now: i64) -> u8 {
+    pub fn read(&mut self, address: u32, now: i64) -> u8 {
+        // A parallel read before the Flash unlock sequence identifies SRAM.
+        if self.data.is_empty() && self.eeprom.blocks.is_empty() {
+            self.data.resize(BANK, 0xFF);
+        }
         let offset = address as u16 as usize;
         if self.identify && offset < 2 {
             let id = if self.data.len() > BANK {
@@ -75,7 +79,7 @@ impl Save {
         }
         if self.data.is_empty() {
             self.flash = (offset, value) == (0x5555, 0xAA);
-            self.data.resize(BANK, if self.flash { 0xFF } else { 0 });
+            self.data.resize(BANK, 0xFF);
         }
         if !self.flash {
             self.data[offset] = value;
@@ -200,5 +204,19 @@ impl Save {
         } else {
             (chip.response >> chip.remaining) as u16 & 1
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_parallel_read_selects_erased_sram() {
+        let mut save = Save::default();
+        assert_eq!(save.read(0x0e00_0000, 0), 0xff);
+        save.write(0x0e00_5555, 0xaa, 1);
+        assert_eq!(save.read(0x0e00_5555, 2), 0xaa);
+        assert_eq!(save.read(0x0e00_5556, 2), 0xff);
     }
 }

@@ -41,7 +41,7 @@ pub struct Channel {
 }
 
 /// The four DMA channels and the transfer in flight.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Dma {
     /// Channels 0-3, lowest first in priority.
     pub channel: [Channel; 4],
@@ -49,6 +49,21 @@ pub struct Dma {
     pub active: Option<usize>,
     /// Last value moved, visible on the bus.
     pub transfer_register: u32,
+}
+
+impl Default for Dma {
+    fn default() -> Self {
+        let mut dma = Self {
+            channel: [Channel::default(); 4],
+            active: None,
+            transfer_register: 0,
+        };
+        // CNT_L powers up at zero, which encodes a full-length transfer.
+        for index in 0..4 {
+            dma.write_count(index, 0);
+        }
+        dma
+    }
 }
 
 fn timing(reg: u16) -> u16 {
@@ -347,4 +362,20 @@ fn run(sys: &mut System, trigger: u16, cycles: i64) {
         dma.update(sys);
     }
     sys.dma = dma;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enabling_before_the_first_count_write_transfers_the_channel_maximum() {
+        for (index, expected) in [0x4000, 0x4000, 0x4000, 0x10000].into_iter().enumerate() {
+            let mut sys = System::new(vec![]);
+            let mut dma = Dma::default();
+            dma.write_control(index, REG_ENABLE, &mut sys, 0);
+            assert_eq!(dma.channel[index].next_count, expected);
+            assert_eq!(dma.first_element(&sys), Some(DMA_START_DELAY));
+        }
+    }
 }

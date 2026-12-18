@@ -440,10 +440,64 @@ fn conditional(cpu: &mut Cpu, sys: &mut System, condition: u8, opcode: u32, cycl
         0xF => sys.swi(cpu, opcode as u8),
         0xE => cpu.raise_undefined(sys),
         _ if cpu.condition(condition) => {
-            *cycles += cpu.write_pc(sys, cpu.r[PC].wrapping_add(offset as u32))
+            let target = cpu.r[PC].wrapping_add(offset as u32);
+            let poll = (condition == 0 && offset <= -10 && (8..=13).contains(&cpu.active_region))
+                .then(|| ram_poll(cpu, sys, target))
+                .flatten();
+            *cycles += cpu.write_pc(sys, target);
+            cpu.poll = poll;
         }
         _ => {}
     }
+}
+
+/// A stable interrupt wait sleeps between scheduler events. Spinning instead
+/// can run past a DAC deadline. Only accept a fixed RAM load followed by
+/// low-register ALU instructions, with no possible concurrent DMA writer.
+fn ram_poll(cpu: &mut Cpu, sys: &mut System, target: u32) -> Option<([u32; 8], u32, u32)> {
+    use crate::gba::io;
+    // A flag wait masks a RAM value, compares the result with zero and
+    // branches back while clear. Ordinary delay loops must keep spinning.
+    let compare = sys.fetch(cpu, cpu.r[PC] - 6);
+    let mask = sys.fetch(cpu, cpu.r[PC] - 8);
+    if compare & 0xf8ff != 0x2800 || mask & 0xffc0 != 0x4000 || mask & 7 != compare >> 8 & 7 {
+        return None;
+    }
+    let load = sys.fetch(cpu, target);
+    // IRQ flags are halfwords. Require the load to feed the AND.
+    let flag = load & 7;
+    if load >> 11 != 17 || (flag != mask & 7 && flag != mask >> 3 & 7) {
+        return None;
+    }
+    let base = cpu.r[(load >> 3 & 7) as usize];
+    let address = base.wrapping_add((load >> 6 & 31) * 2);
+    // External RAM polling has bus waits that affect event dispatch.
+    if address >> 24 != 3
+        || cpu.cpsr & super::PSR_I != 0
+        || sys.reg(io::IME) & 1 == 0
+        // Require a recurring wakeup, not merely an unmasked interrupt.
+        || sys.reg(io::IE) & 1 == 0
+        || sys.reg(io::DISPSTAT) & 8 == 0
+    {
+        return None;
+    }
+    let state = (std::array::from_fn(|i| cpu.r[i]), cpu.cpsr, cpu.r[PC]);
+    if cpu.poll != Some(state) {
+        return Some(state);
+    }
+    if (target + 2..cpu.r[PC] - 4)
+        .step_by(2)
+        .any(|pc| sys.fetch(cpu, pc) >= 0x4400)
+        || sys
+            .dma
+            .channel
+            .iter()
+            .any(|ch| ch.reg & 0x8000 != 0 && matches!(ch.next_dest >> 24, 2 | 3))
+    {
+        return None;
+    }
+    io::halt(sys, cpu);
+    None
 }
 
 /// Long branch: the prefix (0xF000-0xF7FF) scales its 11-bit field to 4096

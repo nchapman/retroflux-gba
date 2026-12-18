@@ -4,11 +4,16 @@
 #[derive(Default)]
 pub(super) struct Pulse {
     divider: u16,
+    sweep: u8,
+    shadow: u16,
+    sweep_delay: u8,
+    subtracted: bool,
     phase: u8,
     edge: i64,
     duty: u8,
     envelope: u8,
     volume: u8,
+    sample: i32,
     remaining: u8,
     enabled: bool,
 }
@@ -19,6 +24,47 @@ impl Pulse {
         let steps = (time - self.edge).max(0) / period;
         self.phase = self.phase.wrapping_add(steps as u8) & 7;
         self.edge += steps * period;
+        if steps != 0 {
+            self.latch();
+        }
+    }
+
+    pub(super) fn write_sweep(&mut self, time: i64, value: u8) {
+        self.advance(time);
+        if self.subtracted && value & 8 == 0 {
+            self.enabled = false;
+        }
+        self.sweep = value;
+    }
+
+    fn sweep_target(&mut self) -> u16 {
+        let delta = self.shadow >> (self.sweep & 7);
+        if self.sweep & 8 != 0 {
+            self.subtracted = true;
+            self.shadow - delta
+        } else {
+            self.shadow + delta
+        }
+    }
+
+    pub(super) fn clock_sweep(&mut self, time: i64) {
+        if !self.enabled || self.sweep_delay == 0 {
+            return;
+        }
+        self.sweep_delay -= 1;
+        if self.sweep_delay == 0 {
+            self.sweep_delay = self.sweep >> 4 & 7;
+            let target = self.sweep_target();
+            if target >= 2048 {
+                self.enabled = false;
+            } else if self.sweep & 7 != 0 {
+                self.level(time);
+                self.divider = target;
+                self.shadow = target;
+                // The overflow detector looks one sweep ahead.
+                self.enabled = self.sweep_target() < 2048;
+            }
+        }
     }
 
     pub(super) fn write(&mut self, time: i64, register: u32, value: u8) {
@@ -35,7 +81,14 @@ impl Pulse {
                 if value & 0x80 != 0 {
                     self.volume = self.envelope >> 4;
                     self.remaining = self.envelope & 7;
+                    self.latch();
                     self.enabled = self.envelope & 0xf8 != 0;
+                    self.shadow = self.divider;
+                    self.sweep_delay = self.sweep >> 4 & 7;
+                    self.subtracted = false;
+                    if self.sweep & 7 != 0 && self.sweep_target() >= 2048 {
+                        self.enabled = false;
+                    }
                 }
             }
             _ => {}
@@ -54,19 +107,73 @@ impl Pulse {
                 (self.volume + 1).min(15)
             };
             self.remaining = self.envelope & 7;
+            self.latch();
         }
     }
 
     pub(super) fn level(&mut self, time: i64) -> i32 {
-        if !self.enabled {
-            return 0;
+        // A silent envelope with no pending rise only clocks the phase on
+        // register writes. Sweep still updates the divider in the meantime.
+        let rising = self.envelope & 8 != 0 && self.envelope & 7 != 0;
+        if self.enabled && (self.volume != 0 || rising) {
+            self.advance(time);
         }
-        self.advance(time);
+        // Stopping the divider does not clear the DAC latch.
+        self.sample
+    }
+
+    fn latch(&mut self) {
         let mask = [0x80_u8, 0x81, 0xe1, 0x7e][usize::from(self.duty)];
-        if mask & (1 << self.phase) == 0 {
+        self.sample = if mask & (1 << self.phase) == 0 {
             0
         } else {
             i32::from(self.volume)
-        }
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sweep_checks_overflow_on_trigger_and_after_each_update() {
+        let mut pulse = Pulse::default();
+        pulse.write_sweep(0, 0x21); // Add half every two sweep ticks.
+        pulse.write(0, 1, 0x50);
+        pulse.write(0, 3, 0x86);
+        assert!(!pulse.enabled);
+        pulse.write(0, 3, 0x84);
+        pulse.clock_sweep(0);
+        assert_eq!(pulse.divider, 1024);
+        pulse.clock_sweep(0);
+        assert_eq!(pulse.divider, 1536);
+        assert!(!pulse.enabled); // Lookahead would reach 2304.
+    }
+
+    #[test]
+    fn silent_sweep_changes_frequency_but_defers_phase_until_the_next_write() {
+        let mut pulse = Pulse::default();
+        pulse.write_sweep(0, 0x19);
+        pulse.write(0, 1, 0x08);
+        pulse.write(0, 3, 0x84);
+        pulse.level(16384);
+        pulse.clock_sweep(16384);
+        assert_eq!(pulse.divider, 512);
+        pulse.write(24576, 1, 0x50);
+        assert_eq!(pulse.phase, 1);
+        assert_eq!(pulse.edge, 24576);
+    }
+
+    #[test]
+    fn stopped_pulse_holds_the_sample_until_a_register_write_clocks_it() {
+        let mut pulse = Pulse::default();
+        pulse.write(0, 0, 0x80);
+        pulse.write(0, 1, 0x50);
+        pulse.write(0, 3, 0x80);
+        pulse.write(0, 1, 0);
+        assert_eq!(pulse.level(32768), 5);
+        pulse.write(32768, 2, 0);
+        assert_eq!(pulse.level(32768), 0);
     }
 }

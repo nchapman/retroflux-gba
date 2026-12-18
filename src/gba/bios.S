@@ -77,6 +77,10 @@ swi_entry:
     msr spsr_fc, r11
     pop {r11, r12, lr}
     movs pc, lr
+    // Match the protected readback of a high-level SWI after returning
+    // through the firmware stall loop as well.
+.org 0xCC
+    .word 0xE3A02004
 
 // Service table: one handler address per SWI number 0x00-0x2B.
 .equ SWI_TABLE, 0xD4
@@ -140,6 +144,10 @@ irq_dispatch:
 irq_return:
     pop {r0, r1, r2, r3, r12, lr}
     subs pc, lr, #4
+    // The return refills from cartridge code, but the second speculative
+    // word remains visible to protected BIOS reads (see the irqbus probe).
+.org 0x1A0
+    .word 0xE55EC002
 
 // ---------------------------------------------------------------------------
 // Undefined instruction: retry it (the firmware has no recovery).

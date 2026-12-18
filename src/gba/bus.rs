@@ -839,7 +839,10 @@ impl System {
                 write_u16(&mut self.mem.oam, address & (OAM_SIZE - 2), value);
                 0
             }
-            8..=13 => i64::from(wait.nonseq16[address as usize >> 24]),
+            // The first cartridge window accepts peripheral halfword
+            // writes (including debug output) without a ROM read wait.
+            8..=9 => 0,
+            10..=13 => i64::from(wait.nonseq16[address as usize >> 24]),
             14..=15 => {
                 self.mem
                     .save

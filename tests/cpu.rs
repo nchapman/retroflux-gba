@@ -339,3 +339,71 @@ fn irq_return_restores_the_interrupted_mode_bank() {
     assert_eq!(cpu.r[14], 0x0800_0123);
     assert_eq!(cpu.cpsr, MODE_SYSTEM | FLAG_C);
 }
+
+#[test]
+fn stable_thumb_ram_poll_waits_for_irq_without_overshooting_timer_events() {
+    // ldrh r1,[r2]; ands r1,r3; cmp r1,#0; beq loop
+    let mut gba = thumb_rom(&[], &[0x8811, 0x4019, 0x2900, 0xd0fb]);
+    gba.cpu.r[3] = 1;
+    gba.cpu.r[2] = 0x0300_0100;
+    gba.sys.set_reg(io::IE, 1);
+    gba.sys.set_reg(io::IME, 1);
+    gba.sys.set_reg(io::DISPSTAT, 8);
+    step(&mut gba, 3 + 4);
+    assert!(!gba.cpu.halted);
+    step(&mut gba, 4);
+    assert!(gba.cpu.halted);
+    assert_eq!(gba.cpu.r[15], ENTRY + 10);
+}
+
+#[test]
+fn ram_poll_stays_awake_without_a_vblank_irq_source() {
+    let mut gba = thumb_rom(&[], &[0x8811, 0x4019, 0x2900, 0xd0fb]);
+    gba.cpu.r[2] = 0x0300_0100;
+    gba.cpu.r[3] = 1;
+    gba.sys.set_reg(io::IE, 1);
+    gba.sys.set_reg(io::IME, 1);
+    step(&mut gba, 3 + 4 * 3);
+    assert!(!gba.cpu.halted);
+}
+
+#[test]
+fn cartridge_debug_halfword_writes_do_not_pay_rom_read_waits() {
+    let mut gba = rom(&words(&[0xE1A0_0000]));
+    let mut cycles = 0;
+    gba.sys
+        .store16(&mut gba.cpu, 0x09fe_2ffe, 0x20, &mut cycles);
+    assert_eq!(cycles, 1);
+}
+
+#[test]
+fn ram_poll_stays_awake_when_dma_can_change_the_flag() {
+    let mut gba = thumb_rom(&[], &[0x8811, 0x4019, 0x2900, 0xd0fb]);
+    gba.cpu.r[2] = 0x0300_0100;
+    gba.cpu.r[3] = 1;
+    gba.sys.set_reg(io::IE, 1);
+    gba.sys.set_reg(io::IME, 1);
+    gba.sys.set_reg(io::DISPSTAT, 8);
+    gba.sys.write32(&mut gba.cpu, 0x0400_00d8, 0x0300_0100);
+    gba.sys.write32(&mut gba.cpu, 0x0400_00dc, 0x9000_0001);
+    step(&mut gba, 3 + 4 * 3);
+    assert!(!gba.cpu.halted);
+}
+
+#[test]
+fn thumb_poll_keeps_running_for_external_memory_io_and_changing_registers() {
+    for (address, op) in [
+        (0x0200_0100, 0x1c00),
+        (0x0400_0006, 0x1c00),
+        (0x0300_0100, 0x3301),
+    ] {
+        // Read EWRAM or VCOUNT, or increment r3 before testing a RAM flag.
+        let mut gba = thumb_rom(&[], &[0x8811, op, 0x4019, 0x2900, 0xd0fa]);
+        gba.cpu.r[2] = address;
+        gba.sys.set_reg(io::IE, 1);
+        gba.sys.set_reg(io::IME, 1);
+        gba.sys.set_reg(io::DISPSTAT, 8);
+        step(&mut gba, 3 + 5 * 4);
+        assert!(!gba.cpu.halted);
+    }
+}

@@ -123,7 +123,6 @@ impl Video {
 
     fn start_hdraw(&mut self, sys: &mut System, late: i64) {
         self.hblank_next = true;
-        sys.timeline.schedule(Event::Video, HDRAW_LENGTH - late, 0);
         self.vcount = (self.vcount + 1) % VERTICAL_TOTAL;
         sys.set_reg(io::VCOUNT, self.vcount);
         if self.vcount < VERTICAL_PIXELS {
@@ -165,7 +164,6 @@ impl Video {
 
     fn start_hblank(&mut self, sys: &mut System, late: i64) {
         self.hblank_next = false;
-        sys.timeline.schedule(Event::Video, HBLANK_LENGTH - late, 0);
         let dispstat = sys.reg(io::DISPSTAT) | DISPSTAT_HBLANK;
         sys.set_reg(io::DISPSTAT, dispstat);
         if self.vcount < VERTICAL_PIXELS {
@@ -191,7 +189,19 @@ impl Video {
 
 /// Fire the due video event, `late` cycles after its scheduled time.
 pub fn tick(sys: &mut System, late: i64) {
+    tick_after(sys, late, 0);
+}
+
+pub(super) fn tick_after(sys: &mut System, late: i64, elapsed: i64) {
     let mut video = std::mem::take(&mut sys.video);
+    // An earlier event in this batch can already have charged a CPU
+    // pipeline refill. Schedule relative to that clock, not the batch start.
+    let length = if video.hblank_next {
+        HBLANK_LENGTH
+    } else {
+        HDRAW_LENGTH
+    };
+    sys.timeline.schedule(Event::Video, length - late, elapsed);
     if video.hblank_next {
         video.start_hblank(sys, late);
     } else {

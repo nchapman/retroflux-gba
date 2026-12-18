@@ -361,7 +361,7 @@ impl Gba {
     fn handle_event(&mut self, event: Event, late: i64) {
         match event {
             Event::Irq => self.trigger_irq(),
-            Event::Video => video::tick(&mut self.sys, late),
+            Event::Video => video::tick_after(&mut self.sys, late, self.cpu.cycles),
             Event::Dma => self.sys.dma_service(&mut self.cpu, late),
             Event::Timer0 => self.sys.timer_tick(0, late),
             Event::Timer1 => self.sys.timer_tick(1, late),
@@ -462,6 +462,24 @@ mod tests {
         assert_eq!(gba.sys.dma.channel[3].next_count, 1);
         // Two cycles to refill the IRQ pipeline, then two for IWRAM to IWRAM.
         assert_eq!(gba.sys.timeline.until(Event::Dma, 0), Some(4));
+    }
+
+    #[test]
+    fn irq_refill_delays_the_next_display_edge() {
+        let mut gba = Gba::new(vec![0; 512]);
+        gba.cpu.cycles = 0;
+        gba.sys.set_reg(io::IE, 1);
+        gba.sys.set_reg(io::IF, 1);
+        gba.sys.set_reg(io::IME, 1);
+        let edge = video::SKIP_BIOS_DELAY;
+        gba.sys.timeline.schedule(Event::Irq, edge - 2, 0);
+        gba.sys.timeline.advance(edge);
+        gba.fire_due();
+        assert_eq!(gba.cpu.cycles, 2);
+        assert_eq!(
+            gba.sys.timeline.until(Event::Video, 0),
+            Some(video::HBLANK_LENGTH + 2)
+        );
     }
 
     #[test]
