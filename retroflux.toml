@@ -19,3 +19,10 @@ group = "acceptance"
 plan = "suites/gameplay/acceptance/gba.json"
 workspace = "gameplay/gba"
 pins = "suites/gameplay/acceptance/gba.sha256"
+
+[suites.tas-gba]
+mode = "gba"
+group = "diagnostics"
+plan = "suites/gameplay/diagnostics/tas-gba.json"
+pins = "suites/gameplay/diagnostics/tas-gba.sha256"
+workspace = "gameplay/tas-gba"

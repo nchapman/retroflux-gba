@@ -1,0 +1,139 @@
+{
+  "version": 1,
+  "reference_options": [
+    "mgba_use_bios=OFF",
+    "mgba_frameskip=0"
+  ],
+  "cases": [
+    {
+      "id": "tas-sonic",
+      "content": "sonic.zip",
+      "recording": "sonic.rfr",
+      "goal": "Replay prefix: GBA Sonic Advance by Mukki & ruadath (TASVideos 5137M).",
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [
+        "tasvideos",
+        "prefix"
+      ],
+      "milestones": [
+        {
+          "frame": 2200,
+          "label": "First act results."
+        },
+        {
+          "frame": 11000,
+          "label": "Act 2 results."
+        },
+        {
+          "frame": 15400,
+          "label": "Sonic and Tails are between star bumpers."
+        },
+        {
+          "frame": 19800,
+          "label": "Sonic runs along the checkered slope."
+        }
+      ]
+    },
+    {
+      "id": "tas-fusion",
+      "content": "fusion.zip",
+      "recording": "fusion.rfr",
+      "goal": "Replay prefix: GBA Metroid Fusion by Reseren (TASVideos 4404M).",
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [
+        "tasvideos",
+        "prefix"
+      ],
+      "milestones": [
+        {
+          "frame": 17500,
+          "label": "The Metroid vaccine appears in the intro."
+        },
+        {
+          "frame": 28000,
+          "label": "The station map shows the Navigation Room objective."
+        },
+        {
+          "frame": 35000,
+          "label": "Samus is in the metal corridor."
+        }
+      ]
+    },
+    {
+      "id": "tas-ninja",
+      "content": "ninja.zip",
+      "recording": "ninja.rfr",
+      "goal": "Replay prefix: GBA Ninja Five-O by Memory (TASVideos 4303M).",
+      "compare": "video,audio,av",
+      "fast": true,
+      "tags": [
+        "tasvideos",
+        "prefix"
+      ],
+      "milestones": [
+        {
+          "frame": 2200,
+          "label": "Stage clear and score tally."
+        },
+        {
+          "frame": 4400,
+          "label": "The ninja fights by a railing at the bank."
+        }
+      ]
+    },
+    {
+      "id": "tas-astro",
+      "content": "astro.zip",
+      "recording": "astro.rfr",
+      "goal": "Replay prefix: GBA Astro Boy: Omega Factor by Drakodan (TASVideos 4497M).",
+      "compare": "video,audio,av",
+      "fast": false,
+      "tags": [
+        "tasvideos",
+        "prefix"
+      ],
+      "milestones": [
+        {
+          "frame": 5400,
+          "label": "Astro is flying above the city."
+        },
+        {
+          "frame": 10800,
+          "label": "Astro is above a giant mechanical hand."
+        },
+        {
+          "frame": 14400,
+          "label": "An aerial battle above the clouds."
+        }
+      ]
+    },
+    {
+      "id": "tas-wario-4",
+      "content": "wario-4.zip",
+      "recording": "wario-4.rfr",
+      "goal": "Replay prefix: GBA Wario Land 4 \"Normal\" by Reseren (TASVideos 5096M).",
+      "compare": "video,audio,av",
+      "fast": true,
+      "tags": [
+        "tasvideos",
+        "prefix"
+      ],
+      "milestones": [
+        {
+          "frame": 3600,
+          "label": "Wario is in the tutorial ruins."
+        },
+        {
+          "frame": 6000,
+          "label": "A one-minute boss timer is visible."
+        },
+        {
+          "frame": 7200,
+          "label": "Spoiled Rotten appears on the results panel."
+        }
+      ]
+    }
+  ]
+}

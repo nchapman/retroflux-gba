@@ -1,0 +1,5 @@
+#!/bin/sh
+#MISE description="Compare the current candidate on optional frozen TAS diagnostics"
+set -eu
+
+exec mise run lab -- --local retroflux.local.toml suite run --suite tas-gba
