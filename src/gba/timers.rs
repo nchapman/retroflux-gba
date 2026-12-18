@@ -45,7 +45,7 @@ fn reg(timer: usize) -> u32 {
 
 impl Timers {
     /// Overflow of `timer`, fired `late` cycles after its scheduled time.
-    pub(crate) fn tick(&mut self, timer: usize, sys: &mut System, late: i64) {
+    pub(crate) fn tick(&mut self, timer: usize, sys: &mut System, late: i64, elapsed: i64) {
         let flags = self.timer[timer].flags;
         if flags & FLAG_COUNT_UP != 0 {
             sys.set_reg(reg(timer), self.timer[timer].reload);
@@ -55,12 +55,12 @@ impl Timers {
         if flags & FLAG_IRQ != 0 {
             sys.raise_irq(1 << 3 << timer, late);
         }
-        super::fifo::overflow(sys, timer, late);
-        self.chain(timer, sys, late);
+        super::fifo::overflow(sys, timer, late, elapsed);
+        self.chain(timer, sys, late, elapsed);
     }
 
     /// Count-up timers advance when the previous timer overflows.
-    fn chain(&mut self, timer: usize, sys: &mut System, late: i64) {
+    fn chain(&mut self, timer: usize, sys: &mut System, late: i64, elapsed: i64) {
         if timer == 3 {
             return;
         }
@@ -72,7 +72,7 @@ impl Timers {
         let value = sys.reg(reg(next)).wrapping_add(1);
         sys.set_reg(reg(next), value);
         if value == 0 && self.timer[next].flags & FLAG_ENABLE != 0 {
-            self.tick(next, sys, late);
+            self.tick(next, sys, late, elapsed);
         }
     }
 

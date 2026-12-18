@@ -4,8 +4,9 @@
   libretro export. The candidate does not emulate GBA hardware yet.
 - **L1 — reference:** The AI pilot reached Neo Green Hill Zone in Sonic Advance.
   At frame 1,620 Sonic runs over a sandy rise under three rings. The frozen
-  route matched mGBA against itself for all 1,920 frames. The frozen baseline now
-  covers 29 games and 71,040 frames. Expand to 50 later; start L2 now.
+  The frozen route matched mGBA against itself for all 1,920 frames. The frozen baseline now
+  covers 29 games and 71,040 frames; the candidate matches all 29 on video,
+  audio and AV. Expand to 50 later; start L2 now.
 - **L2 — first pixels:** Boot a small original ARM program, exercise Thumb
   transitions, write a mode 3 bitmap and compare the first frame. Establish
   interrupt, timer and DMA tests before using game output to tune timing.

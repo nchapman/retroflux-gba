@@ -182,17 +182,24 @@ impl System {
 
     /// Fire timer `timer`'s overflow event.
     pub fn timer_tick(&mut self, timer: usize, late: i64) {
+        self.timer_tick_after(timer, late, 0);
+    }
+
+    fn timer_tick_after(&mut self, timer: usize, late: i64, elapsed: i64) {
         if timer < 2 {
             let callback = self.timeline.now() + self.timeline.until(Event::Audio, 0).unwrap_or(0);
             let phase = callback % audio::SAMPLE_INTERVAL;
+            // IRQ entry can refill the pipeline earlier in this same event
+            // batch. The FIFO sees those cycles even though the timer keeps
+            // its absolute overflow deadline.
             self.audio.before_timer(
-                self.timeline.now() - phase,
+                self.timeline.now() + elapsed - phase,
                 self.reg(io::SOUNDBIAS),
                 self.reg(io::SOUNDCNT_HI),
             );
         }
         let mut timers = self.timers;
-        timers.tick(timer, self, late);
+        timers.tick(timer, self, late, elapsed);
         self.timers = timers;
     }
 
@@ -363,8 +370,8 @@ impl Gba {
             Event::Irq => self.trigger_irq(),
             Event::Video => video::tick_after(&mut self.sys, late, self.cpu.cycles),
             Event::Dma => self.sys.dma_service(&mut self.cpu, late),
-            Event::Timer0 => self.sys.timer_tick(0, late),
-            Event::Timer1 => self.sys.timer_tick(1, late),
+            Event::Timer0 => self.sys.timer_tick_after(0, late, self.cpu.cycles),
+            Event::Timer1 => self.sys.timer_tick_after(1, late, self.cpu.cycles),
             Event::Timer2 => self.sys.timer_tick(2, late),
             Event::Timer3 => self.sys.timer_tick(3, late),
             Event::Sequencer => {
@@ -480,6 +487,30 @@ mod tests {
             gba.sys.timeline.until(Event::Video, 0),
             Some(video::HBLANK_LENGTH + 2)
         );
+    }
+
+    #[test]
+    fn irq_refill_can_exhaust_the_last_fifo_slot() {
+        let mut gba = Gba::new(vec![0; 512]);
+        gba.cpu.cycles = 0;
+        gba.sys.set_reg(io::IE, 1);
+        gba.sys.set_reg(io::IF, 1);
+        gba.sys.set_reg(io::IME, 1);
+        gba.cpu.cpsr &= !arm::PSR_I;
+        gba.sys.set_reg(io::SOUNDCNT_X, 0x80);
+        gba.sys.set_reg(io::SOUNDCNT_HI, 0x0300);
+        gba.sys.audio.fifo.write(0, 0x0302_0100);
+        gba.sys.timeline.schedule(Event::Irq, 1016, 0);
+        gba.sys.timeline.schedule(Event::Timer0, 1016, 0);
+        gba.sys.timeline.schedule(Event::Audio, 1024, 0);
+        gba.sys.timeline.deschedule(Event::Video);
+        gba.sys.timer_tick(0, 0);
+        gba.sys.timeline.advance(1022);
+        gba.fire_due();
+        assert_eq!(gba.cpu.cycles, 2);
+        assert_eq!(gba.sys.audio.fifo.levels(0x0300), (0, 0));
+        gba.sys.timer_tick(0, 0);
+        assert_eq!(gba.sys.audio.fifo.levels(0x0300), (4, 4));
     }
 
     #[test]

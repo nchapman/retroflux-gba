@@ -119,6 +119,9 @@ pub fn read(sys: &mut System, cpu: &Cpu, address: u32) -> u16 {
     if (0x90..0xa0).contains(&address) {
         return sys.audio.wave_word(sys.sys_time(cpu), address);
     }
+    if address == SOUNDCNT_X && sys.reg(address) != 0 {
+        return 0x80 | sys.audio.channel_status();
+    }
     if address == KEYINPUT {
         return sys.keys;
     }
@@ -143,6 +146,10 @@ pub fn load_bad(sys: &System, cpu: &Cpu) -> u32 {
     let width = if cpu.thumb() { 2 } else { 4 };
     if sys.performing_dma || cpu.r[15].wrapping_sub(sys.dma_pc) == width {
         sys.bus
+    } else if cpu.thumb() && matches!(cpu.active_region, 2 | 5 | 6 | 8..=13) {
+        // A fetch on a 16-bit instruction bus drives the same opcode on
+        // both halfword lanes, even for a load from the upper lane.
+        (cpu.prefetch[1] & 0xFFFF) * 0x0001_0001
     } else {
         cpu.prefetch[1]
     }
@@ -159,7 +166,7 @@ fn write_master_sound(sys: &mut System, value: u16) {
     if value & 0x80 == 0 {
         sys.set_reg(SOUNDCNT_HI, sys.reg(SOUNDCNT_HI) & 0xFF00);
     }
-    sys.set_reg(SOUNDCNT_X, value & 0x80 | sys.reg(SOUNDCNT_X) & 0xF);
+    sys.set_reg(SOUNDCNT_X, value & 0x80);
 }
 
 /// 16-bit register write.
@@ -173,7 +180,9 @@ pub fn write(sys: &mut System, cpu: &mut Cpu, address: u32, value: u16) {
     if (SOUND1CNT_LO..=SOUNDCNT_LO).contains(&address) && sys.reg(SOUNDCNT_X) & 0x80 == 0 {
         return;
     }
-    if (SOUND1CNT_LO..FIFO_A_LO).contains(&address) {
+    // Direct Sound routing and gain apply when the pending DAC block is
+    // mixed. Unlike PSG writes, changing them does not flush earlier slots.
+    if (SOUND1CNT_LO..FIFO_A_LO).contains(&address) && address != SOUNDCNT_HI {
         let now = sys.sys_time(cpu);
         sys.audio
             .before_timer(now, sys.reg(SOUNDBIAS), sys.reg(SOUNDCNT_HI));

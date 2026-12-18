@@ -9,7 +9,7 @@ pub(super) struct Noise {
     shift: u16,
     edge: i64,
     sample: u8,
-    playing: bool,
+    pub(super) playing: bool,
     length: u8,
     timed: bool,
     envelope: u8,

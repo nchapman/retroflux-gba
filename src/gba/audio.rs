@@ -119,6 +119,13 @@ impl Audio {
         }
     }
 
+    pub(super) fn channel_status(&self) -> u16 {
+        u16::from(self.pulses[0].enabled)
+            | u16::from(self.pulses[1].enabled) << 1
+            | u16::from(self.wave.playing) << 2
+            | u16::from(self.noise.playing) << 3
+    }
+
     pub(super) fn wave_word(&mut self, time: i64, address: u32) -> u16 {
         self.wave.level(time);
         u16::from_le_bytes([self.wave.read(address), self.wave.read(address + 1)])
@@ -177,26 +184,35 @@ impl Audio {
     }
 
     fn push(&mut self, levels: [i32; 2], period: u32) -> Result<(), &'static str> {
+        // A drain preserves only 18 filter slots beyond the readable queue.
+        // Keep each 16-slot impulse within that tail by committing two samples
+        // at a time, even though the frontend sees only complete blocks.
+        let half = BLOCK_CLOCK / 2;
+        let offset = self.clock % half;
         for (i, level) in levels.into_iter().enumerate() {
             let change = level - self.previous[i];
             if change != 0 {
-                self.channels[i].add_delta(self.clock, change)?;
+                self.channels[i].add_delta(offset, change)?;
                 self.previous[i] = level;
             }
         }
-        self.clock += period;
-        if self.clock >= BLOCK_CLOCK {
+        if offset + period >= half {
             for channel in &mut self.channels {
-                channel.end_frame(BLOCK_CLOCK)?;
+                channel.end_frame(half)?;
             }
-            self.clock -= BLOCK_CLOCK;
         }
+        self.clock = (self.clock + period) % BLOCK_CLOCK;
         Ok(())
     }
 
     /// Stereo output pairs available to the frontend.
     pub fn available(&self) -> u32 {
-        self.channels[0].samples_avail()
+        let pending = if self.clock >= BLOCK_CLOCK / 2 {
+            BLOCK_SAMPLES / 2
+        } else {
+            0
+        };
+        self.channels[0].samples_avail() - pending
     }
 
     /// Drain at most the requested number of pairs, retaining filter history.
@@ -225,6 +241,67 @@ impl Audio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draining_during_a_partial_block_preserves_the_filter_tail() {
+        fn render(drain_early: bool) -> Vec<[i16; 2]> {
+            let mut audio = Audio::default();
+            let mut output = Vec::new();
+            for slot in 0..64 {
+                let level = if slot == 14 { 24_000 } else { 0 };
+                audio.push([level, -level], 256).unwrap();
+                if slot == 14 && drain_early {
+                    assert_eq!(audio.available(), 4);
+                    output.extend(audio.take(4).unwrap());
+                }
+            }
+            output.extend(audio.take(32).unwrap());
+            output
+        }
+        assert_eq!(render(true), render(false));
+    }
+
+    #[test]
+    fn irq_refill_closes_a_dac_slot_before_the_fifo_clock() {
+        use crate::{
+            gba::{Gba, io},
+            timeline::Event,
+        };
+        let mut gba = Gba::new(vec![0; 512]);
+        gba.cpu.cycles = 0;
+        gba.fire_due();
+        gba.sys.set_reg(io::IE, 1);
+        gba.sys.set_reg(io::IF, 1);
+        gba.sys.set_reg(io::IME, 1);
+        gba.sys.set_reg(io::SOUNDCNT_X, 0x80);
+        gba.sys.set_reg(io::SOUNDCNT_HI, 0x0100);
+        gba.sys.audio.fifo.write(0, 0x0201);
+        gba.sys.timer_tick(0, 0);
+        // IRQ entry adds two cycles to this batch of due callbacks. The
+        // first slot closes at 512, before the second FIFO byte takes over.
+        gba.sys.timeline.schedule(Event::Irq, 510, 0);
+        gba.sys.timeline.schedule(Event::Timer0, 510, 0);
+        gba.sys.timeline.advance(510);
+        gba.fire_due();
+        assert_eq!(gba.sys.audio.previous, [0, 2 * 48]);
+        assert_eq!(gba.sys.audio.fifo.levels(0x0100), (0, 4));
+    }
+
+    #[test]
+    fn direct_sound_routing_applies_to_the_whole_unmixed_block() {
+        use crate::{arm::Cpu, gba::System};
+        let mut sys = System::new(vec![]);
+        let mut cpu = Cpu::new();
+        sys.write16(&mut cpu, 0x0400_0084, 0x80);
+        sys.write16(&mut cpu, 0x0400_0082, 0x0100);
+        sys.write32(&mut cpu, 0x0400_00a0, 7);
+        sys.timer_tick(0, 0);
+        cpu.cycles = 768;
+        sys.write16(&mut cpu, 0x0400_0082, 0x0200);
+        assert_eq!(sys.audio.next_dac, 0);
+        sys.audio.sample(1024, 512, sys.reg(0x82));
+        assert_eq!(sys.audio.previous, [7 * 2 * 48, 0]);
+    }
 
     #[test]
     fn queue_grows_in_blocks_of_four_per_two_events() {

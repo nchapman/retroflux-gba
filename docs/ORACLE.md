@@ -283,6 +283,28 @@ reach:
 - ARM `CMN` sets flags as an addition without storing the result. Check
   carry and overflow separately, especially around negative clipping limits.
 
+## Frozen replay edge cases
+
+- CPU traces distinguish an odd unsigned halfword load (rotate the aligned
+  halfword right by eight in a 32-bit register) from a signed one (extend
+  the addressed byte). Thumb prefetch on a 16-bit instruction bus drives
+  both halfword lanes of an otherwise undriven word.
+- `SOUNDCNT_X` reports the active PSG channels, not the current DAC levels.
+  Direct Sound routing applies at mix time. A timer callback in the same
+  batch as IRQ entry sees the refill cycles when determining whether a DAC
+  slot remains, without moving the timer deadline. The resampler must retain
+  the impulse tail across a partial drain; frontend availability still grows
+  in four-pair blocks.
+- The pinned software renderer starts in forced blank with an unwritten,
+  zeroed register history. `blankcache` shows that releasing blank with a
+  zero write can reuse white rows. A changed video-memory value invalidates
+  them; rewriting identical data does not. This models the observable reset
+  case, not a general-purpose scanline cache.
+- A rectangular window edge can restart a partial text mosaic block from
+  the current two-tile span. Out-of-range text graphics are transparent,
+  not wrapped to tile zero. An affine mosaic starts a block on an in-bounds
+  fetch, even for a transparent texel, but retries clipped coordinates.
+
 ## Probe authoring rules
 
 Learned from failed probes; each one cost an afternoon:

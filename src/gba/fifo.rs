@@ -86,16 +86,16 @@ impl Fifo {
     }
 }
 
-pub(super) fn overflow(sys: &mut System, timer: usize, late: i64) {
+pub(super) fn overflow(sys: &mut System, timer: usize, late: i64, elapsed: i64) {
     if timer > 1 || sys.reg(io::SOUNDCNT_X) & 0x80 == 0 {
         return;
     }
-    // If instruction overshoot already exhausted the DAC block, the
+    // Instruction overshoot or IRQ refill can exhaust the DAC block. The
     // FIFO still consumes a byte, but no slot can latch its value.
     let latch = !sys
         .timeline
-        .until(crate::timeline::Event::Audio, 0)
-        .is_some_and(|delay| delay <= 0 && late > 0);
+        .until(crate::timeline::Event::Audio, elapsed)
+        .is_some_and(|delay| delay <= 0 && (late > 0 || elapsed > 0));
     let control = sys.reg(io::SOUNDCNT_HI);
     for index in 0..2 {
         let routing = control >> (8 + 4 * index);

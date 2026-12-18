@@ -24,6 +24,7 @@ const MATCHING: &[&str] = &[
     "videoaffine",
     "videoobj",
     "bitmap",
+    "blankcache",
     "mosaic",
     "colors",
     "reset_regs",

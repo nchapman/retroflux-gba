@@ -92,6 +92,10 @@ pub struct Renderer {
     pub enabled: [i32; 4],
     /// Line that follows the one being drawn; 0 at frame start.
     pub next_y: usize,
+    // Reset forces white without writing DISPCNT into the scanline cache.
+    // Only the all-zero register image can alias those initial white rows.
+    nonzero_registers: u64,
+    reset_rows: [u64; 3],
 }
 
 impl Video {
@@ -181,6 +185,9 @@ impl Video {
 
     fn draw_scanline(&mut self, sys: &System) {
         let y = self.vcount as usize;
+        if self.renderer.reuse_reset_row(y, sys.reg(io::DISPCNT)) {
+            return;
+        }
         let row = self.renderer.scanline(sys, y);
         let start = y * super::WIDTH;
         self.output[start..start + super::WIDTH].copy_from_slice(row);
@@ -225,6 +232,8 @@ impl Renderer {
             dmy: 256,
             enabled: [0; 4],
             next_y: 0,
+            nonzero_registers: 0,
+            reset_rows: [0; 3],
         }
     }
 
@@ -243,6 +252,12 @@ impl Renderer {
 
     /// Apply a video register write and return the value the register keeps.
     pub fn write_register(&mut self, address: u32, value: u16) -> u16 {
+        let bit = 1_u64 << (address / 2);
+        self.nonzero_registers &= !bit;
+        if value != 0 {
+            self.nonzero_registers |= bit;
+            self.reset_rows[self.next_y / 64] &= !(1 << (self.next_y % 64));
+        }
         match address {
             io::DISPCNT => {
                 let value = value & 0xFFF7;
@@ -319,8 +334,29 @@ impl Renderer {
 
     /// Compose line `y` from the current register state and advance the
     /// BG2 reference point. Forced-blank lines skip both.
-    fn scanline(&mut self, sys: &System, y: usize) -> &[u16] {
+    pub(super) fn store(&mut self, memory: &mut [u8], offset: usize, value: &[u8]) {
+        let target = &mut memory[offset..offset + value.len()];
+        if target != value {
+            target.copy_from_slice(value);
+            self.reset_rows = [0; 3];
+        }
+    }
+
+    fn reuse_reset_row(&mut self, y: usize, dispcnt: u16) -> bool {
         self.next_y = if y == super::HEIGHT - 1 { 0 } else { y + 1 };
+        let rows = &mut self.reset_rows[y / 64];
+        let bit = 1 << (y % 64);
+        if self.nonzero_registers != 0 {
+            *rows &= !bit;
+        } else if dispcnt & 0x80 != 0 {
+            *rows |= bit;
+        } else {
+            return *rows & bit != 0;
+        }
+        false
+    }
+
+    fn scanline(&mut self, sys: &System, y: usize) -> &[u16] {
         let dispcnt = sys.reg(io::DISPCNT);
         if dispcnt & 0x80 != 0 {
             self.forced_blank();

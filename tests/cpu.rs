@@ -113,6 +113,17 @@ fn arm_test_instructions_take_the_shifter_carry() {
 }
 
 #[test]
+fn thumb_game_pak_prefetch_drives_both_open_bus_halfwords() {
+    // ldrh r0, [r1, #2]; ldr r2, [r1]; movs r3, #42; movs r4, #17
+    let mut gba = thumb_rom(&[], &[0x8848, 0x680A, 0x232A, 0x2411]);
+    gba.cpu.r[1] = 0x1000_0000;
+    step(&mut gba, 4);
+    assert_eq!(gba.cpu.r[0], 0x232A);
+    step(&mut gba, 1);
+    assert_eq!(gba.cpu.r[2], 0x2411_2411);
+}
+
+#[test]
 fn thumb_push_pop_and_stack_adjustments() {
     // mov sp, #0x03000000 (ARM); movs r0, #0x11; movs r1, #0x22; push {r0, r1};
     // pop {r2, r3}; add sp, #16; sub sp, #8
@@ -365,6 +376,18 @@ fn ram_poll_stays_awake_without_a_vblank_irq_source() {
     gba.sys.set_reg(io::IME, 1);
     step(&mut gba, 3 + 4 * 3);
     assert!(!gba.cpu.halted);
+}
+
+#[test]
+fn odd_halfword_load_rotates_into_the_high_byte_but_signed_load_extends() {
+    // ldrh r1,[r2]; ldrsh r3,[r2,r4]
+    let mut gba = thumb_rom(&[], &[0x8811, 0x5f13]);
+    gba.cpu.r[2] = 0x0300_0001;
+    gba.cpu.r[4] = 0;
+    gba.sys.mem.iwram[..2].copy_from_slice(&[0x3b, 0x9c]);
+    step(&mut gba, 5);
+    assert_eq!(gba.cpu.r[1], 0x3b00_009c);
+    assert_eq!(gba.cpu.r[3], 0xffff_ff9c);
 }
 
 #[test]

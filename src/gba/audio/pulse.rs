@@ -15,7 +15,7 @@ pub(super) struct Pulse {
     volume: u8,
     sample: i32,
     remaining: u8,
-    enabled: bool,
+    pub(super) enabled: bool,
 }
 
 impl Pulse {

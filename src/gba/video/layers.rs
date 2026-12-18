@@ -34,10 +34,19 @@ fn block_origin(sys: &System, ctrl: u16, x: usize, y: usize) -> (usize, usize) {
     (x - x % ((size & 15) + 1), y - y % ((size >> 4 & 15) + 1))
 }
 
-fn text(sys: &System, bg: u32, x: usize, y: usize) -> Option<Pixel> {
+fn text(sys: &System, bg: u32, x: usize, y: usize, span_start: usize) -> Option<Pixel> {
     let ctrl = sys.reg(8 + 2 * bg);
     let (x, y) = block_origin(sys, ctrl, x, y);
-    let x = (x + usize::from(sys.reg(0x10 + 4 * bg))) & 511;
+    let scroll = usize::from(sys.reg(0x10 + 4 * bg));
+    // At a rectangular window edge the renderer reloads a partial mosaic
+    // block from a two-tile span. A sample two tiles back aliases the
+    // current tile, retaining its column. Subsequent blocks are unaffected.
+    let x = if x < span_start && (span_start + scroll) / 8 == (x + scroll) / 8 + 2 {
+        x + 16
+    } else {
+        x
+    };
+    let x = (x + scroll) & 511;
     let y = (y + usize::from(sys.reg(0x12 + 4 * bg))) & 511;
     let large_x = usize::from(ctrl >> 14 & 1);
     let block = (x >> 8 & large_x) + ((y >> 8 & usize::from(ctrl >> 15)) << large_x);
@@ -51,7 +60,10 @@ fn text(sys: &System, bg: u32, x: usize, y: usize) -> Option<Pixel> {
     let base = usize::from(ctrl >> 2 & 3) * 0x4000;
     let line = usize::from(entry & 1023) * 8 + row;
     let at = base + line * if wide { 8 } else { 4 };
-    let index = tile_index(vram, at & 0xffff, col, wide, usize::from(entry >> 12));
+    if at >= 0x10000 {
+        return None;
+    }
+    let index = tile_index(vram, at, col, wide, usize::from(entry >> 12));
     (index != 0).then(|| Pixel {
         color: half(&sys.mem.palette, index * 2),
         layer: 1 << bg,
@@ -61,12 +73,15 @@ fn text(sys: &System, bg: u32, x: usize, y: usize) -> Option<Pixel> {
 }
 
 /// BG2 in mode 1 has a flat byte map, 8-bit texels and a square extent.
-fn affine(sys: &System, sx: i32, sy: i32) -> Option<Pixel> {
+fn affine(sys: &System, sx: i32, sy: i32, screen_x: usize, phase: &mut usize) -> Option<Pixel> {
     let ctrl = sys.reg(0x0c);
     let side = 128_usize << (ctrl >> 14);
     let x = (sx >> 8) as usize;
     let y = (sy >> 8) as usize;
     if ctrl & 0x2000 == 0 && (x >= side || y >= side) {
+        // Only an in-bounds sample starts a mosaic block, even if its
+        // texel is transparent. Retry clipped samples at the next pixel.
+        *phase = screen_x + 1;
         return None;
     }
     let (x, y) = (x % side, y % side);
@@ -124,20 +139,20 @@ fn contains(bounds: u16, point: usize) -> bool {
     }
 }
 
-fn window(sys: &System, x: usize, y: usize, obj_window: bool) -> u16 {
+fn window(sys: &System, x: usize, y: usize, obj_window: bool) -> (u32, u16) {
     let display = sys.reg(io::DISPCNT);
     if display & 0xe000 == 0 {
-        return 0x3f;
+        return (0, 0x3f);
     }
     for i in 0..2 {
         if display & (0x2000 << i) != 0
             && contains(sys.reg(0x40 + 2 * i), x)
             && contains(sys.reg(0x44 + 2 * i), y)
         {
-            return sys.reg(0x48) >> (8 * i) & 63;
+            return (i + 1, sys.reg(0x48) >> (8 * i) & 63);
         }
     }
-    sys.reg(0x4a) >> if obj_window { 8 } else { 0 } & 63
+    (0, sys.reg(0x4a) >> if obj_window { 8 } else { 0 } & 63)
 }
 
 fn effect(sys: &System, top: Pixel, lower: Pixel, mask: u16) -> u16 {
@@ -291,9 +306,17 @@ impl Renderer {
             3..=5 => 2..3,
             _ => 0..0,
         };
+        let mut affine_phase = 0;
+        let mut region = 0;
+        let mut span_start = 0;
         for (x, out) in self.row.iter_mut().enumerate() {
             let sprite = self.sprites[x];
-            let mask = window(sys, x, y, sprite.window);
+            let (window_id, mask) = window(sys, x, y, sprite.window);
+            if region != window_id {
+                region = window_id;
+                span_start = x;
+                affine_phase = 0;
+            }
             let mut top = sprite.pixel.filter(|_| mask & OBJ != 0).unwrap_or(backdrop);
             let mut lower = backdrop;
             for bg in backgrounds.clone() {
@@ -301,24 +324,25 @@ impl Renderer {
                     continue;
                 }
                 let pixel = if mode != 0 && bg == 2 {
-                    let (col, line) = block_origin(sys, sys.reg(0x0c), x, y);
+                    let ctrl = sys.reg(0x0c);
+                    let (col, line) = block_origin(sys, ctrl, x - affine_phase, y);
                     // The pinned affine tile path skips horizontal repetition
                     // at width two; vertical mosaic still advances in blocks.
                     let col = if mode == 1 && sys.reg(0x4c) & 15 == 1 {
                         x
                     } else {
-                        col
+                        col + affine_phase
                     };
                     let rewind = (y - line) as i32;
                     let sx = self.sx + self.dx * col as i32 - self.dmx * rewind;
                     let sy = self.sy + self.dy * col as i32 - self.dmy * rewind;
                     if mode == 1 {
-                        affine(sys, sx, sy)
+                        affine(sys, sx, sy, x, &mut affine_phase)
                     } else {
                         bitmap(sys, mode, sx, sy)
                     }
                 } else {
-                    text(sys, bg as u32, x, y)
+                    text(sys, bg as u32, x, y, span_start)
                 };
                 if let Some(pixel) = pixel {
                     if pixel.order < top.order {
@@ -347,11 +371,49 @@ mod tests {
         sys.set_reg(0x4c, 0x12); // 3 pixels wide, 2 lines high
         sys.mem.vram[2 * 8 + 1] = 1;
         sys.mem.palette[2] = 9;
-        assert_eq!(text(&sys, 0, 2, 1).map(|p| p.color), Some(9));
-        assert!(text(&sys, 0, 3, 1).is_none());
-        assert!(text(&sys, 0, 2, 2).is_none());
+        assert_eq!(text(&sys, 0, 2, 1, 0).map(|p| p.color), Some(9));
+        assert!(text(&sys, 0, 3, 1, 0).is_none());
+        assert!(text(&sys, 0, 2, 2, 0).is_none());
         sys.set_reg(8, 0x180);
-        assert!(text(&sys, 0, 2, 1).is_none());
+        assert!(text(&sys, 0, 2, 1, 0).is_none());
+    }
+
+    #[test]
+    fn text_tiles_beyond_background_vram_do_not_wrap() {
+        let mut sys = System::new(Vec::new());
+        sys.mem.vram[0] = 1;
+        sys.mem.vram[0x10000] = 1;
+        sys.mem.vram[0x801] = 2; // tile 512 at character base 3
+        sys.set_reg(8, 0x10c);
+        assert!(text(&sys, 0, 0, 0, 0).is_none());
+        sys.mem.vram[0x801] = 1; // tile 256 in 8bpp
+        sys.set_reg(8, 0x18c);
+        assert!(text(&sys, 0, 0, 0, 0).is_none());
+    }
+
+    #[test]
+    fn text_mosaic_reloads_a_partial_block_at_a_window_edge() {
+        let mut sys = System::new(Vec::new());
+        sys.set_reg(0, 0x2100);
+        sys.set_reg(8, 0x140); // 4bpp, mosaic, map at 0x800
+        sys.set_reg(0x40, 0x0818); // WIN0 ends at x=24
+        sys.set_reg(0x44, 1);
+        sys.set_reg(0x48, 1);
+        sys.set_reg(0x4a, 1);
+        sys.set_reg(0x4c, 14); // x=15..29 straddles three tiles
+        sys.mem.vram[0x802] = 1;
+        sys.mem.vram[0x806] = 2;
+        sys.mem.vram[35] = 0x10;
+        sys.mem.vram[67] = 0x20;
+        sys.mem.palette[2] = 7;
+        sys.mem.palette[4] = 9;
+        let mut renderer = Renderer::new();
+        renderer.enabled[0] = ENABLED_MAX;
+        renderer.compose_line(&sys, 0, 0);
+        assert_eq!(renderer.row[23], color565(7));
+        assert_eq!(renderer.row[24], color565(9));
+        assert_eq!(renderer.row[29], color565(9));
+        assert_eq!(renderer.row[30], 0);
     }
 
     #[test]
@@ -392,6 +454,30 @@ mod tests {
         objects(&sys, 0, &mut row);
         assert_eq!(row[0].pixel.map(|p| (p.color, p.order)), Some((7, 0)));
         assert_eq!(row[1].pixel.map(|p| (p.color, p.order)), Some((9, 0)));
+    }
+
+    #[test]
+    fn clipped_affine_mosaic_starts_at_first_in_bounds_sample() {
+        let mut sys = System::new(Vec::new());
+        sys.set_reg(0x0c, 0x140);
+        sys.set_reg(0x4c, 2); // three pixels wide
+        sys.mem.vram[0] = 1;
+        sys.mem.vram[3] = 2;
+        sys.mem.palette[2] = 7;
+        sys.mem.palette[4] = 9;
+        let mut renderer = Renderer::new();
+        renderer.enabled[2] = ENABLED_MAX;
+        renderer.sx = -256;
+        renderer.compose_line(&sys, 0, 1);
+        assert_eq!(renderer.row[0], 0);
+        assert_eq!(&renderer.row[1..4], &[color565(7); 3]);
+        assert_eq!(&renderer.row[4..7], &[color565(9); 3]);
+
+        sys.mem.vram[0] = 0;
+        sys.mem.vram[1] = 1;
+        renderer.compose_line(&sys, 0, 1);
+        assert_eq!(&renderer.row[1..4], &[0; 3]);
+        assert_eq!(renderer.row[4], color565(9));
     }
 
     #[test]

@@ -463,7 +463,7 @@ impl System {
     pub fn load16(&mut self, cpu: &Cpu, address: u32, cycles: &mut i64) -> u32 {
         let (value, wait) = self.access16(cpu, address);
         self.finish_load(cpu, address, wait, cycles);
-        value >> ((address & 1) * 8)
+        value.rotate_right((address & 1) * 8)
     }
 
     /// Read a byte, charging `cycles`.
@@ -751,7 +751,11 @@ impl System {
                 0
             }
             5 => {
-                write_u32(&mut self.mem.palette, address & (PALETTE_SIZE - 4), value);
+                self.video.renderer.store(
+                    &mut self.mem.palette,
+                    (address & (PALETTE_SIZE - 4)) as usize,
+                    &value.to_le_bytes(),
+                );
                 i64::from(wait.nonseq32[5])
             }
             6 => {
@@ -759,7 +763,11 @@ impl System {
                 1 + self.vram_write_stall(address)
             }
             7 => {
-                write_u32(&mut self.mem.oam, address & (OAM_SIZE - 4), value);
+                self.video.renderer.store(
+                    &mut self.mem.oam,
+                    (address & (OAM_SIZE - 4)) as usize,
+                    &value.to_le_bytes(),
+                );
                 0
             }
             8..=13 => i64::from(wait.nonseq32[address as usize >> 24]),
@@ -792,9 +800,17 @@ impl System {
             if offset & (VRAM_SIZE | 0x1_4000) == VRAM_SIZE && dispcnt & 7 >= 3 {
                 return;
             }
-            write_u32(&mut self.mem.vram, offset & 0x1_7FFC, value);
+            self.video.renderer.store(
+                &mut self.mem.vram,
+                (offset & 0x1_7FFC) as usize,
+                &value.to_le_bytes(),
+            );
         } else {
-            write_u32(&mut self.mem.vram, offset & 0x1_FFFC, value);
+            self.video.renderer.store(
+                &mut self.mem.vram,
+                (offset & 0x1_FFFC) as usize,
+                &value.to_le_bytes(),
+            );
         }
     }
 
@@ -805,9 +821,17 @@ impl System {
             if offset & (VRAM_SIZE | 0x1_4000) == VRAM_SIZE && dispcnt & 7 >= 3 {
                 return;
             }
-            write_u16(&mut self.mem.vram, offset & 0x1_7FFE, value);
+            self.video.renderer.store(
+                &mut self.mem.vram,
+                (offset & 0x1_7FFE) as usize,
+                &value.to_le_bytes(),
+            );
         } else {
-            write_u16(&mut self.mem.vram, offset & 0x1_FFFE, value);
+            self.video.renderer.store(
+                &mut self.mem.vram,
+                (offset & 0x1_FFFE) as usize,
+                &value.to_le_bytes(),
+            );
         }
     }
 
@@ -828,7 +852,11 @@ impl System {
                 0
             }
             5 => {
-                write_u16(&mut self.mem.palette, address & (PALETTE_SIZE - 2), value);
+                self.video.renderer.store(
+                    &mut self.mem.palette,
+                    (address & (PALETTE_SIZE - 2)) as usize,
+                    &value.to_le_bytes(),
+                );
                 0
             }
             6 => {
@@ -836,7 +864,11 @@ impl System {
                 self.vram_write_stall(address)
             }
             7 => {
-                write_u16(&mut self.mem.oam, address & (OAM_SIZE - 2), value);
+                self.video.renderer.store(
+                    &mut self.mem.oam,
+                    (address & (OAM_SIZE - 2)) as usize,
+                    &value.to_le_bytes(),
+                );
                 0
             }
             // The first cartridge window accepts peripheral halfword
@@ -869,7 +901,11 @@ impl System {
                 0
             }
             5 => {
-                self.mem.palette[(address & (PALETTE_SIZE - 1)) as usize] = value;
+                self.video.renderer.store(
+                    &mut self.mem.palette,
+                    (address & (PALETTE_SIZE - 1)) as usize,
+                    &[value],
+                );
                 0
             }
             6 => {
@@ -879,7 +915,9 @@ impl System {
                 } else {
                     offset
                 } as usize;
-                self.mem.vram[index] = value;
+                self.video
+                    .renderer
+                    .store(&mut self.mem.vram, index, &[value]);
                 if self.video.should_stall {
                     self.vram_write_stall(address)
                 } else {
@@ -887,7 +925,11 @@ impl System {
                 }
             }
             7 => {
-                self.mem.oam[(address & (OAM_SIZE - 1)) as usize] = value;
+                self.video.renderer.store(
+                    &mut self.mem.oam,
+                    (address & (OAM_SIZE - 1)) as usize,
+                    &[value],
+                );
                 0
             }
             8..=13 => i64::from(self.mem.wait.nonseq16[address as usize >> 24]),

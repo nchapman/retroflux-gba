@@ -9,7 +9,7 @@ pub(super) struct Wave {
     control: u8,
     volume: u8,
     divider: u16,
-    playing: bool,
+    pub(super) playing: bool,
     next_sample: i64,
     held: i32,
     length: u16,
