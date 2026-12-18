@@ -25,8 +25,18 @@ fn tile_index(data: &[u8], at: usize, x: usize, wide: bool, bank: usize) -> usiz
     if index == 0 { 0 } else { bank * 16 + index }
 }
 
+/// Mosaic groups screen pixels before scrolling or affine transformation.
+fn block_origin(sys: &System, ctrl: u16, x: usize, y: usize) -> (usize, usize) {
+    if ctrl & 0x40 == 0 {
+        return (x, y);
+    }
+    let size = usize::from(sys.reg(0x4c));
+    (x - x % ((size & 15) + 1), y - y % ((size >> 4 & 15) + 1))
+}
+
 fn text(sys: &System, bg: u32, x: usize, y: usize) -> Option<Pixel> {
     let ctrl = sys.reg(8 + 2 * bg);
+    let (x, y) = block_origin(sys, ctrl, x, y);
     let x = (x + usize::from(sys.reg(0x10 + 4 * bg))) & 511;
     let y = (y + usize::from(sys.reg(0x12 + 4 * bg))) & 511;
     let large_x = usize::from(ctrl >> 14 & 1);
@@ -210,11 +220,21 @@ fn objects(sys: &System, y: usize, row: &mut [Sprite]) {
             continue;
         }
         let order = (c >> 10 & 3) * 8;
-        for i in 0..width {
-            let x = (usize::from(b & 511) + i) & 511;
-            if x >= WIDTH {
-                continue;
-            }
+        let mosaic = if a & 0x1000 != 0 {
+            usize::from(sys.reg(0x4c) >> 8)
+        } else {
+            0
+        };
+        let block = (mosaic & 15) + 1;
+        let line = line.saturating_sub(y % ((mosaic >> 4) + 1));
+        // A partial first block samples the sprite edge; the final sample
+        // remains visible to the right edge of its screen-aligned block.
+        let left = i32::from((b << 7) as i16 >> 7);
+        let right = (left + width as i32).max(0) as usize;
+        let end = right.next_multiple_of(block).min(WIDTH);
+        for x in left.max(0) as usize..end {
+            let i = (x as i32 - left) as usize;
+            let i = i.saturating_sub(x % block);
             let (col, line) = if let Some([pa, pb, pc, pd]) = transform {
                 let u = i as i32 - (width / 2) as i32;
                 let v = line as i32 - (height / 2) as i32;
@@ -233,11 +253,17 @@ fn objects(sys: &System, y: usize, row: &mut [Sprite]) {
             let tile = (base + line / 8 * stride + col / 8 * units) & 1023;
             let at = 0x10000 + tile * 32 + line % 8 * 4 * units;
             let index = tile_index(&sys.mem.vram, at, col % 8, wide, usize::from(c >> 12));
-            if index == 0 {
-                continue;
-            }
             if mode == 2 {
-                row[x].window |= display & 0x8000 != 0;
+                row[x].window |= index != 0 && display & 0x8000 != 0;
+            } else if index == 0 {
+                // A transparent texel cannot supply color, but its priority
+                // can lift an earlier OBJ in front of a background or OBJ.
+                if let Some(old) = &mut row[x].pixel
+                    && order < old.order
+                {
+                    old.order = order;
+                    old.translucent = mode == 1;
+                }
             } else if row[x].pixel.is_none_or(|old| old.order > order) {
                 row[x].pixel = Some(Pixel {
                     color: half(&sys.mem.palette, 512 + index * 2),
@@ -275,8 +301,17 @@ impl Renderer {
                     continue;
                 }
                 let pixel = if mode != 0 && bg == 2 {
-                    let sx = self.sx + self.dx * x as i32;
-                    let sy = self.sy + self.dy * x as i32;
+                    let (col, line) = block_origin(sys, sys.reg(0x0c), x, y);
+                    // The pinned affine tile path skips horizontal repetition
+                    // at width two; vertical mosaic still advances in blocks.
+                    let col = if mode == 1 && sys.reg(0x4c) & 15 == 1 {
+                        x
+                    } else {
+                        col
+                    };
+                    let rewind = (y - line) as i32;
+                    let sx = self.sx + self.dx * col as i32 - self.dmx * rewind;
+                    let sy = self.sy + self.dy * col as i32 - self.dmy * rewind;
                     if mode == 1 {
                         affine(sys, sx, sy)
                     } else {
@@ -296,5 +331,91 @@ impl Renderer {
             }
             *out = color565(effect(sys, top, lower, mask));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_mosaic_samples_screen_blocks_before_scroll() {
+        let mut sys = System::new(Vec::new());
+        sys.set_reg(8, 0x1c0); // 8bpp, map at 0x800, mosaic enabled
+        sys.set_reg(0x10, 1);
+        sys.set_reg(0x12, 2);
+        sys.set_reg(0x4c, 0x12); // 3 pixels wide, 2 lines high
+        sys.mem.vram[2 * 8 + 1] = 1;
+        sys.mem.palette[2] = 9;
+        assert_eq!(text(&sys, 0, 2, 1).map(|p| p.color), Some(9));
+        assert!(text(&sys, 0, 3, 1).is_none());
+        assert!(text(&sys, 0, 2, 2).is_none());
+        sys.set_reg(8, 0x180);
+        assert!(text(&sys, 0, 2, 1).is_none());
+    }
+
+    #[test]
+    fn object_mosaic_repeats_to_the_end_of_the_screen_block() {
+        let mut sys = System::new(Vec::new());
+        sys.set_reg(0, 0x1000);
+        sys.set_reg(0x4c, 0x1300); // 4 pixels wide, 2 lines high
+        sys.mem.oam[..4].copy_from_slice(&[0, 0x10, 1, 0]);
+        sys.mem.vram[0x10000] = 1;
+        sys.mem.vram[0x10003] = 0x10;
+        sys.mem.palette[514] = 7;
+        let mut row = [Sprite::default(); WIDTH];
+        objects(&sys, 1, &mut row);
+        let color = |x: usize| row[x].pixel.map(|p| p.color);
+        assert_eq!(color(0), None);
+        assert_eq!(color(3), Some(7));
+        assert_eq!(color(4), None);
+        assert_eq!(color(11), Some(7));
+        assert_eq!(color(12), None);
+    }
+
+    #[test]
+    fn transparent_object_pixels_can_promote_an_earlier_object() {
+        let mut sys = System::new(Vec::new());
+        sys.set_reg(0, 0x1000);
+        for object in sys.mem.oam.as_chunks_mut::<8>().0 {
+            object[1] = 2; // disabled
+        }
+        sys.mem.oam[..16].copy_from_slice(&[
+            0, 0, 0, 0, 0, 8, 0, 0, // first in OAM, priority 2
+            0, 0, 0, 0, 1, 0, 0, 0, // second in OAM, priority 0
+        ]);
+        sys.mem.vram[0x10000] = 1;
+        sys.mem.vram[0x10020] = 0x20;
+        sys.mem.palette[514] = 7;
+        sys.mem.palette[516] = 9;
+        let mut row = [Sprite::default(); WIDTH];
+        objects(&sys, 0, &mut row);
+        assert_eq!(row[0].pixel.map(|p| (p.color, p.order)), Some((7, 0)));
+        assert_eq!(row[1].pixel.map(|p| (p.color, p.order)), Some((9, 0)));
+    }
+
+    #[test]
+    fn affine_mosaic_rewinds_both_axes_to_the_block_origin() {
+        let mut sys = System::new(Vec::new());
+        sys.set_reg(0x0c, 0x140); // BG2 mosaic, map at 0x800
+        sys.set_reg(0x4c, 0x12);
+        sys.mem.vram[0] = 1;
+        sys.mem.palette[2] = 9;
+        let mut renderer = Renderer::new();
+        renderer.enabled[2] = ENABLED_MAX;
+        // X advances downwards and Y to the right. Line one starts at (1,0).
+        renderer.sx = 256;
+        renderer.dmx = 256;
+        renderer.dx = 0;
+        renderer.dy = 256;
+        renderer.dmy = 0;
+        renderer.compose_line(&sys, 1, 1);
+        assert_eq!(
+            &renderer.row[..4],
+            &[color565(9), color565(9), color565(9), 0]
+        );
+        sys.set_reg(0x4c, 0x11);
+        renderer.compose_line(&sys, 1, 1);
+        assert_eq!(&renderer.row[..2], &[color565(9), 0]);
     }
 }

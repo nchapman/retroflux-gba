@@ -235,6 +235,14 @@ reach:
   rounds up while red and green round down. This also holds across the
   opening fade in a separate no-input capture.
 
+- `mosaic` combines scrolled text and affine BG2 with overlapping objects.
+  Group samples in screen space before scrolling or transforming them.
+  A mosaic OBJ can extend through the last horizontal block. A transparent
+  texel in a later, higher-priority OBJ can promote the earlier object's
+  color without replacing it. Switching from three to two pixels per block
+  isolates a software renderer quirk: the affine tile path stops repeating
+  horizontally at width two, but still groups lines vertically.
+
 ## Cartridge and execution timing
 
 - DMA3 halfword packets clock EEPROM on bit zero. The 9/17-clock reads and
