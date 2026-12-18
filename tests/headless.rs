@@ -1,5 +1,5 @@
 use native_retroflux_gba::Core;
-use retroflux_sdk::{Content, Step};
+use retroflux_sdk::{AvInfo, Content, Emulator, Geometry, Step};
 use retroflux_test_host::TestHost;
 
 /// Forced blank and never-drawn rows are white in RGB565.
@@ -37,6 +37,24 @@ fn reset_restores_the_first_frame() {
     let step = host.run_frames(10).unwrap();
     assert_eq!(step, Step::Continue);
     assert_eq!(host.video.presentations(), 3 + 1 + 10);
+}
+
+/// The AV info the reference core declares, which the lab compares exactly.
+#[test]
+fn declared_av_info_matches_the_reference() {
+    let core = Core::load(Content::None).unwrap();
+    assert_eq!(
+        core.av_info(),
+        AvInfo {
+            geometry: Geometry {
+                width: 240,
+                height: 160,
+                aspect_ratio: Some(1.5),
+            },
+            frames_per_second: 59.727_500_915_527_344,
+            sample_rate_hz: 32_768.0,
+        }
+    );
 }
 
 #[test]

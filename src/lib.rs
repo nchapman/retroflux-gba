@@ -109,7 +109,7 @@ impl Emulator for Core {
             geometry: Geometry {
                 width: gba::WIDTH as u32,
                 height: gba::HEIGHT as u32,
-                aspect_ratio: None,
+                aspect_ratio: Some(1.5),
             },
             frames_per_second: gba::FRAME_RATE,
             sample_rate_hz: f64::from(gba::SAMPLE_RATE),

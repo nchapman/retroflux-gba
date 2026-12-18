@@ -45,6 +45,11 @@ Audio arrives in batches: 80 samples on the first step, 545 on steps 2–8, 546
 on steps 9–10 and 32,448 through step 60 (measured on three games). That's a
 property of the wrapper's moving-average drain, not a per-frame constant.
 
+The declared AV info (measured with `tools/capture.py`): 240×160 with aspect
+ratio 1.5, 59.727500915527344 frames per second (the clock over the frame
+period rounded to single precision, then widened) and 32768 Hz. The lab
+compares it exactly, so the machine declares the same values.
+
 ## Video timeline
 
 Read (`video.c` `_startHdraw`/`_startHblank`) and measured with 1-cycle

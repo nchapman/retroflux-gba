@@ -26,8 +26,9 @@ pub const WIDTH: usize = 240;
 pub const HEIGHT: usize = 160;
 /// 228 lines of 1234 cycles: the display pipeline's frame period.
 pub const CYCLES_PER_FRAME: i64 = 280_896;
-/// Frames per second from the 16.78 MHz clock and the frame period.
-pub const FRAME_RATE: f64 = (1u64 << 24) as f64 / CYCLES_PER_FRAME as f64;
+/// Frames per second as the reference declares it: the 16.78 MHz clock over
+/// the frame period, rounded to single precision and widened.
+pub const FRAME_RATE: f64 = ((1u64 << 24) as f32 / CYCLES_PER_FRAME as f32) as f64;
 /// Delay between an interrupt request and the CPU taking it.
 pub const IRQ_DELAY: i64 = 7;
 /// Cartridge entry point.
