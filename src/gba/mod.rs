@@ -1,0 +1,338 @@
+//! The system around the CPU: the bus, I/O registers, video, timers, DMA and
+//! the event loop that interleaves them with instruction execution.
+//!
+//! Time is kept in CPU cycles since power-on. The CPU runs until its
+//! `next_event` bound, then the event loop advances the timeline to
+//! the earliest deadline, services every due device and hands the CPU a new
+//! bound. Device callbacks see their lateness so they can keep their periods
+//! absolute.
+
+pub mod bus;
+pub mod dma;
+pub mod io;
+pub mod timers;
+pub mod video;
+
+pub use bus::Block;
+
+use crate::arm::{self, Cpu};
+use crate::memory::Memory;
+use crate::timeline::{Event, Timeline};
+
+/// Visible screen width in pixels.
+pub const WIDTH: usize = 240;
+/// Visible screen height in pixels.
+pub const HEIGHT: usize = 160;
+/// 228 lines of 1234 cycles: the display pipeline's frame period.
+pub const CYCLES_PER_FRAME: i64 = 280_896;
+/// Frames per second from the 16.78 MHz clock and the frame period.
+pub const FRAME_RATE: f64 = (1u64 << 24) as f64 / CYCLES_PER_FRAME as f64;
+/// Delay between an interrupt request and the CPU taking it.
+pub const IRQ_DELAY: i64 = 7;
+/// Cartridge entry point.
+pub const BASE_CART: u32 = 0x0800_0000;
+/// Firmware audio sampling rate.
+pub const SAMPLE_RATE: u32 = 32_768;
+/// KEYINPUT bits, in register order.
+pub const KEY_A: u16 = 1 << 0;
+/// B button (KEYINPUT bit).
+pub const KEY_B: u16 = 1 << 1;
+/// Select button (KEYINPUT bit).
+pub const KEY_SELECT: u16 = 1 << 2;
+/// Start button (KEYINPUT bit).
+pub const KEY_START: u16 = 1 << 3;
+/// D-pad right (KEYINPUT bit).
+pub const KEY_RIGHT: u16 = 1 << 4;
+/// D-pad left (KEYINPUT bit).
+pub const KEY_LEFT: u16 = 1 << 5;
+/// D-pad up (KEYINPUT bit).
+pub const KEY_UP: u16 = 1 << 6;
+/// D-pad down (KEYINPUT bit).
+pub const KEY_DOWN: u16 = 1 << 7;
+/// Right shoulder button (KEYINPUT bit).
+pub const KEY_R: u16 = 1 << 8;
+/// Left shoulder button (KEYINPUT bit).
+pub const KEY_L: u16 = 1 << 9;
+/// Audio samples offered per frame: the frame period at the sample rate,
+/// rounded. The reference's per-step counts vary; matching them awaits the
+/// sound model.
+pub const SAMPLES_PER_FRAME: usize = 549;
+const IO_SIZE: usize = 0x400;
+
+/// Devices and memory the CPU talks to.
+pub struct System {
+    /// Cartridge, work RAM, video memory and firmware.
+    pub mem: Memory,
+    /// Absolute-time event queue.
+    pub timeline: Timeline,
+    /// Raw I/O register file, 16-bit slots (side effects live in [`io`]).
+    pub regs: [u16; IO_SIZE / 2],
+    /// Display controller and the frame being presented.
+    pub video: video::Video,
+    /// Timers 0-3.
+    pub timers: timers::Timers,
+    /// DMA channels 0-3.
+    pub dma: dma::Dma,
+    /// Open-bus value: the word prefetched at the last event service.
+    pub bus: u32,
+    /// Last word prefetched from the firmware before leaving its region.
+    pub bios_prefetch: u32,
+    /// Program counter of the last prefetch-buffer model update.
+    pub last_prefetched_pc: u32,
+    /// CPU halted by HALTCNT until an interrupt request.
+    pub halted: bool,
+    /// A device ended the frame early; the event loop returns.
+    pub early_exit: bool,
+    /// Active-low key state (bit set means released).
+    pub keys: u16,
+    /// Program counter when the DMA in flight began, for open-bus reads.
+    pub dma_pc: u32,
+    /// Program counter of the last instruction begun.
+    pub cpu_pc: u32,
+    /// True while a DMA element is being moved.
+    pub performing_dma: bool,
+    /// Set while a DMA transfer is in progress: the event loop spins without
+    /// executing instructions.
+    pub cpu_blocked: bool,
+}
+
+impl System {
+    /// A machine at the firmware hand-off for a cartridge image (empty for
+    /// none).
+    pub fn new(rom: Vec<u8>) -> Self {
+        let mut sys = Self {
+            mem: Memory::new(rom),
+            timeline: Timeline::new(),
+            regs: [0; IO_SIZE / 2],
+            video: video::Video::new(),
+            timers: timers::Timers::default(),
+            dma: dma::Dma::default(),
+            bus: 0,
+            bios_prefetch: 0,
+            last_prefetched_pc: 0,
+            halted: false,
+            early_exit: false,
+            keys: 0x3FF,
+            dma_pc: 0,
+            cpu_pc: 0,
+            performing_dma: false,
+            cpu_blocked: false,
+        };
+        sys.reset_registers();
+        sys
+    }
+
+    /// Power-on register defaults and the skipped-firmware video phase.
+    fn reset_registers(&mut self) {
+        self.regs.fill(0);
+        self.set_reg(io::DISPCNT, 0x0080);
+        self.set_reg(io::KEYINPUT, 0x3FF);
+        self.set_reg(io::SOUNDBIAS, 0x0200);
+        for reg in [io::BG2PA, io::BG2PD, io::BG3PA, io::BG3PD] {
+            self.set_reg(reg, 0x0100);
+        }
+        self.video.reset();
+        self.set_reg(io::VCOUNT, self.video.vcount);
+        self.timeline
+            .schedule(Event::Video, video::SKIP_BIOS_DELAY, 0);
+        self.set_reg(io::POSTFLG, 1);
+    }
+
+    /// Raw 16-bit register slot at an I/O offset, without side effects.
+    pub fn reg(&self, address: u32) -> u16 {
+        self.regs[(address as usize & (IO_SIZE - 1)) >> 1]
+    }
+
+    /// Store a 16-bit register slot at an I/O offset, without side effects.
+    pub fn set_reg(&mut self, address: u32, value: u16) {
+        self.regs[(address as usize & (IO_SIZE - 1)) >> 1] = value;
+    }
+
+    /// CNT_H write: returns the stored control word.
+    pub fn dma_write_control(&mut self, channel: usize, control: u16) -> u16 {
+        let mut dma = self.dma;
+        let stored = dma.write_control(channel, control, self);
+        self.dma = dma;
+        stored
+    }
+
+    /// Fire the pending DMA element event.
+    pub fn dma_service(&mut self, cpu: &mut Cpu, late: i64) {
+        let mut dma = self.dma;
+        dma.service(cpu, self, late);
+        self.dma = dma;
+    }
+
+    /// Fire timer `timer`'s overflow event.
+    pub fn timer_tick(&mut self, timer: usize, late: i64) {
+        let mut timers = self.timers;
+        timers.tick(timer, self, late);
+        self.timers = timers;
+    }
+
+    /// Timer registers see time as the reference does: the scheduler's clock
+    /// plus the cycles of the instruction in flight.
+    pub fn timer_write_control(&mut self, timer: usize, control: u16, cpu: &Cpu) {
+        let now = self.sys_time(cpu);
+        let mut timers = self.timers;
+        timers.write_control(timer, control, self, now);
+        self.timers = timers;
+    }
+
+    /// TMCNT_L read.
+    pub fn timer_read_counter(&mut self, timer: usize, cpu: &Cpu) -> u16 {
+        let now = self.sys_time(cpu);
+        let mut timers = self.timers;
+        let value = timers.read_counter(timer, self, now);
+        self.timers = timers;
+        value
+    }
+
+    /// Time seen by devices during an instruction.
+    pub fn sys_time(&self, cpu: &Cpu) -> i64 {
+        self.timeline.now() + cpu.cycles
+    }
+
+    /// Raise an interrupt flag and arm the delayed CPU interrupt if enabled.
+    pub fn raise_irq(&mut self, irq: u16, late: i64) {
+        let flags = self.reg(io::IF) | irq;
+        self.set_reg(io::IF, flags);
+        self.test_irq(late);
+    }
+
+    /// Arm the IRQ event when IE and IF overlap. The delay is measured from
+    /// the last event service and shortens by the requesting event's lateness.
+    pub fn test_irq(&mut self, late: i64) {
+        if self.reg(io::IE) & self.reg(io::IF) != 0 && !self.timeline.is_scheduled(Event::Irq) {
+            self.timeline.schedule(Event::Irq, IRQ_DELAY - late, 0);
+        }
+    }
+}
+
+/// A complete machine.
+pub struct Gba {
+    /// The processor.
+    pub cpu: Cpu,
+    /// Memory, peripherals and the clock.
+    pub sys: System,
+}
+
+impl Gba {
+    /// A machine at the firmware hand-off for a cartridge image (none when
+    /// the image is empty).
+    pub fn new(rom: Vec<u8>) -> Self {
+        let mut gba = Self {
+            cpu: Cpu::new(),
+            sys: System::new(rom),
+        };
+        gba.reset();
+        gba
+    }
+
+    /// Reset to the firmware hand-off: the cartridge entry point with the
+    /// firmware's state at the end of its boot sequence.
+    pub fn reset(&mut self) {
+        let rom = std::mem::take(&mut self.sys.mem.rom);
+        self.cpu = Cpu::new();
+        self.sys = System::new(rom);
+        let entry = if self.sys.mem.rom_len() >= 0xC4 {
+            BASE_CART
+        } else {
+            0x0200_0000
+        };
+        self.cpu.r[arm::LR] = entry;
+        self.cpu.jump(&mut self.sys, entry);
+        self.cpu.cycles = 0;
+        self.cpu.next_event = 0;
+    }
+
+    /// Apply pressed keys (KEYINPUT bits set means pressed).
+    pub fn set_keys(&mut self, pressed: u16) {
+        let keys = 0x3FF & !pressed;
+        self.sys.keys = keys;
+        self.sys.set_reg(io::KEYINPUT, keys);
+        io::test_keypad_irq(&mut self.sys);
+    }
+
+    /// Run until the display enters VBlank of the next frame.
+    pub fn run_frame(&mut self) {
+        self.sys.video.frame_done = false;
+        loop {
+            arm::run(&mut self.cpu, &mut self.sys);
+            self.process_events();
+            if self.sys.video.frame_done || self.cpu.halted {
+                break;
+            }
+        }
+    }
+
+    /// Service every event due at or before the CPU's current cycle count.
+    fn process_events(&mut self) {
+        self.sys.bus = self.cpu.prefetch[1];
+        if self.cpu.thumb() {
+            self.sys.bus |= self.sys.bus << 16;
+        }
+        let mut next_event = self.cpu.next_event;
+        while self.cpu.cycles >= next_event {
+            self.cpu.next_event = i64::MAX;
+            next_event = 0;
+            loop {
+                let advance = self.cpu.cycles.max(next_event);
+                self.cpu.cycles = 0;
+                self.sys.timeline.advance(advance);
+                next_event = self.fire_due();
+                if !self.sys.cpu_blocked || self.sys.early_exit {
+                    break;
+                }
+            }
+            self.cpu.next_event = next_event;
+            if self.cpu.halted {
+                self.cpu.cycles = next_event;
+                if self.sys.reg(io::IME) & 1 == 0 || self.sys.reg(io::IE) == 0 {
+                    break;
+                }
+            }
+            if self.sys.early_exit {
+                break;
+            }
+        }
+        self.sys.early_exit = false;
+        if self.sys.cpu_blocked {
+            self.cpu.cycles = self.cpu.next_event;
+        }
+    }
+
+    /// Pop due events in priority order; returns the time to the next deadline.
+    fn fire_due(&mut self) -> i64 {
+        while let Some((event, late)) = self.sys.timeline.pop_due() {
+            self.handle_event(event, late);
+            if self.sys.early_exit {
+                break;
+            }
+        }
+        self.sys.timeline.next(0).unwrap_or(i64::MAX)
+    }
+
+    fn handle_event(&mut self, event: Event, late: i64) {
+        match event {
+            Event::Irq => self.trigger_irq(),
+            Event::Video => video::tick(&mut self.sys, late),
+            Event::Dma => self.sys.dma_service(&mut self.cpu, late),
+            Event::Timer0 => self.sys.timer_tick(0, late),
+            Event::Timer1 => self.sys.timer_tick(1, late),
+            Event::Timer2 => self.sys.timer_tick(2, late),
+            Event::Timer3 => self.sys.timer_tick(3, late),
+            Event::Audio => {}
+        }
+    }
+
+    /// The delayed IRQ: wake the CPU and take the exception if maskable.
+    fn trigger_irq(&mut self) {
+        self.cpu.halted = false;
+        let pending = self.sys.reg(io::IE) & self.sys.reg(io::IF) != 0;
+        let enabled = self.sys.reg(io::IME) & 1 != 0 && self.cpu.cpsr & arm::PSR_I == 0;
+        if pending && enabled {
+            self.cpu.raise_irq(&mut self.sys);
+        }
+    }
+}

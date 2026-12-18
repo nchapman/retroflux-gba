@@ -1,0 +1,506 @@
+//! ARM (32-bit) instruction execution with the oracle's cycle accounting.
+//!
+//! Every instruction charges one prefetch cycle plus the sequential fetch wait
+//! of its code region; memory accesses add their region's wait (plus the
+//! internal cycles), and pipeline refills charge a non-sequential followed by
+//! a sequential fetch of the target region.
+
+use super::ops::{
+    addition_carry_flags, addition_flags, arm_shifted_operand, logical_flags, rotate_right, set_nz,
+    subtraction_carry_flags, subtraction_flags,
+};
+use super::{
+    Cpu, FLAG_C, LR, MODE_SYSTEM, MODE_USER, PC, PSR_F, PSR_I, PSR_T, advance_pipeline, opcode,
+};
+use crate::gba::{Block, System};
+
+const PSR_FLAGS: u32 = 0xFF00_0000;
+const PSR_STATE: u32 = PSR_I | PSR_F | PSR_T;
+const PSR_MODE: u32 = 0x1F;
+const PSR_CONTROL: u32 = PSR_STATE | PSR_MODE;
+
+/// Sequential fetch wait of the code region for the current state.
+fn prefetch_cycles(sys: &System, cpu: &Cpu) -> i64 {
+    1 + i64::from(sys.mem.wait.seq32[cpu.active_region as usize])
+}
+
+/// Non-sequential minus sequential fetch wait of the code region.
+fn region_adjust(sys: &System, cpu: &Cpu) -> i64 {
+    let region = cpu.active_region as usize;
+    i64::from(sys.mem.wait.nonseq32[region] - sys.mem.wait.seq32[region])
+}
+
+/// Prefetch-buffer stall for `wait` internal cycles of a multiply.
+fn multiply_stall(sys: &mut System, cpu: &Cpu, wait: i64) -> i64 {
+    sys.multiply_stall(cpu, wait)
+}
+
+/// Execute one ARM instruction.
+pub fn step(cpu: &mut Cpu, sys: &mut System) {
+    let opcode = opcode(cpu);
+    advance_pipeline(cpu, sys);
+    let condition = (opcode >> 28) as u8;
+    if condition != 0xE && !cpu.condition(condition) {
+        cpu.cycles += prefetch_cycles(sys, cpu);
+        return;
+    }
+    let mut cycles = prefetch_cycles(sys, cpu);
+    match opcode >> 25 & 7 {
+        0 if opcode & 0x10 == 0 => data_processing(cpu, sys, opcode, &mut cycles),
+        0 if opcode & 0x60 == 0 => multiply_group(cpu, sys, opcode, &mut cycles),
+        0 if opcode & 0x80 != 0 => halfword_transfer(cpu, sys, opcode, &mut cycles),
+        0 => {}
+        1 => data_processing(cpu, sys, opcode, &mut cycles),
+        2 | 3 => load_store(cpu, sys, opcode, &mut cycles),
+        4 => block_transfer(cpu, sys, opcode, &mut cycles),
+        5 => branch(cpu, sys, opcode, &mut cycles),
+        6 => {}
+        _ if opcode & 0x0100_0000 != 0 => cpu.raise_swi(sys),
+        _ => {}
+    }
+    cpu.cycles += cycles;
+}
+
+/// Bits 7-4 = 1001 with bits 6-5 clear: long multiply, multiply or swap.
+fn multiply_group(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
+    if opcode & 0x80 == 0 {
+        return;
+    }
+    if opcode & 0x0F80_00F0 == 0x0080_0090 {
+        multiply_long(cpu, sys, opcode, cycles);
+    } else if opcode & 0x0FB0_0FF0 == 0x0100_0090 {
+        swap(cpu, sys, opcode, cycles);
+    } else if opcode & 0x0FC0_00F0 == 0x0000_0090 {
+        multiply(cpu, sys, opcode, cycles);
+    }
+}
+
+/// MRS and the register/immediate MSR forms.
+fn is_psr_transfer(opcode: u32) -> bool {
+    opcode & 0x0FBF_0FFF == 0x010F_0000
+        || opcode & 0x0FB0_F000 == 0x0120_F000
+        || opcode & 0x0FB0_F000 == 0x0320_F000
+}
+
+fn data_processing(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
+    if is_psr_transfer(opcode) {
+        psr_transfer(cpu, sys, opcode);
+        return;
+    }
+    let register_shift = opcode & 0x0200_0010 == 0x0000_0010;
+    if register_shift {
+        *cycles += 1;
+    }
+    let rd = (opcode >> 12 & 0xF) as usize;
+    let rn = (opcode >> 16 & 0xF) as usize;
+    let set_flags = opcode & 0x10_0000 != 0;
+    let carry_in = cpu.cpsr >> 29 & 1;
+    let (operand, shifter_carry) = arm_shifted_operand(cpu, opcode, carry_in);
+    let mut n = cpu.r[rn];
+    if rn == PC && register_shift {
+        n = n.wrapping_add(4);
+    }
+    let kind = opcode >> 21 & 0xF;
+    let (result, flags) = alu(kind, n, operand, carry_in);
+    if set_flags {
+        if rd == PC && has_spsr(cpu) {
+            cpu.cpsr = cpu.spsr;
+            cpu.read_cpsr(sys);
+        } else {
+            apply_flags(cpu, flags, n, operand, result, shifter_carry, carry_in);
+        }
+    }
+    if matches!(kind, 0x8..=0xB) {
+        return;
+    }
+    if rd == PC {
+        cpu.r[PC] = result;
+        *cycles += cpu.write_pc(sys, result);
+    } else {
+        cpu.r[rd] = result;
+    }
+}
+
+/// ALU output plus the flag category the operation produces.
+#[derive(Clone, Copy)]
+enum Flags {
+    Logical,
+    Add,
+    Sub,
+    ReverseSub,
+    AddCarry,
+    SubCarry,
+    ReverseSubCarry,
+    Test,
+}
+
+fn alu(kind: u32, n: u32, operand: u32, carry_in: u32) -> (u32, Flags) {
+    let borrow_in = 1 - carry_in;
+    match kind {
+        0x0 => (n & operand, Flags::Logical),
+        0x1 => (n ^ operand, Flags::Logical),
+        0x2 => (n.wrapping_sub(operand), Flags::Sub),
+        0x3 => (operand.wrapping_sub(n), Flags::ReverseSub),
+        0x4 => (n.wrapping_add(operand), Flags::Add),
+        0x5 => (
+            n.wrapping_add(operand).wrapping_add(carry_in),
+            Flags::AddCarry,
+        ),
+        0x6 => (
+            n.wrapping_sub(operand).wrapping_sub(borrow_in),
+            Flags::SubCarry,
+        ),
+        0x7 => (
+            operand.wrapping_sub(n).wrapping_sub(borrow_in),
+            Flags::ReverseSubCarry,
+        ),
+        0x8 => (n & operand, Flags::Test),
+        0x9 => (n ^ operand, Flags::Test),
+        0xA => (n.wrapping_sub(operand), Flags::Test),
+        0xB => (operand.wrapping_sub(n), Flags::Test),
+        0xC => (n | operand, Flags::Logical),
+        0xD => (operand, Flags::Logical),
+        0xE => (n & !operand, Flags::Logical),
+        _ => (!operand, Flags::Logical),
+    }
+}
+
+fn apply_flags(
+    cpu: &mut Cpu,
+    flags: Flags,
+    n: u32,
+    operand: u32,
+    result: u32,
+    shifter_carry: u32,
+    carry_in: u32,
+) {
+    match flags {
+        Flags::Logical => logical_flags(cpu, result, shifter_carry),
+        Flags::Add => addition_flags(cpu, n, operand, result),
+        Flags::Sub => subtraction_flags(cpu, n, operand, result),
+        Flags::ReverseSub => subtraction_flags(cpu, operand, n, result),
+        Flags::AddCarry => addition_carry_flags(cpu, n, operand, carry_in, result),
+        Flags::SubCarry => subtraction_carry_flags(cpu, n, operand, 1 - carry_in, result),
+        Flags::ReverseSubCarry => subtraction_carry_flags(cpu, operand, n, 1 - carry_in, result),
+        Flags::Test => set_nz(cpu, result),
+    }
+}
+
+fn has_spsr(cpu: &Cpu) -> bool {
+    !matches!(cpu.mode(), MODE_SYSTEM | MODE_USER)
+}
+
+fn psr_transfer(cpu: &mut Cpu, sys: &mut System, opcode: u32) {
+    let use_spsr = opcode & 0x0040_0000 != 0;
+    let rd = (opcode >> 12 & 0xF) as usize;
+    if opcode & 0x0020_0000 == 0 {
+        cpu.r[rd] = if use_spsr { cpu.spsr } else { cpu.cpsr };
+        return;
+    }
+    let operand = if opcode & 0x0200_0000 != 0 {
+        rotate_right(opcode & 0xFF, (opcode & 0xF00) >> 7)
+    } else {
+        cpu.r[(opcode & 0xF) as usize]
+    };
+    let mut mask = 0;
+    if opcode & 0x1_0000 != 0 {
+        mask |= PSR_CONTROL;
+    }
+    if opcode & 0x8_0000 != 0 {
+        mask |= PSR_FLAGS;
+    }
+    if use_spsr {
+        cpu.spsr = (cpu.spsr & !mask) | (operand & mask) | 0x10;
+        return;
+    }
+    if mask & PSR_FLAGS != 0 {
+        cpu.cpsr = (cpu.cpsr & !PSR_FLAGS) | (operand & PSR_FLAGS);
+    }
+    if mask & PSR_STATE != 0 {
+        cpu.cpsr = (cpu.cpsr & !PSR_STATE) | (operand & PSR_STATE);
+    }
+    if cpu.mode() != MODE_USER && mask & PSR_MODE != 0 {
+        let mode = (operand & 0xF) | 0x10;
+        cpu.set_privilege_mode(mode);
+        cpu.cpsr = (cpu.cpsr & !PSR_MODE) | (operand & PSR_MODE);
+    }
+    cpu.read_cpsr(sys);
+    if cpu.thumb() {
+        // A Thumb NOP separates the state change from the Thumb stream.
+        cpu.prefetch[0] = THUMB_NOP;
+        cpu.prefetch[1] &= 0xFFFF;
+        cpu.r[PC] = cpu.r[PC].wrapping_add(2);
+    } else {
+        cpu.prefetch[0] = sys.fetch(cpu, cpu.r[PC].wrapping_sub(4));
+        cpu.prefetch[1] = sys.fetch(cpu, cpu.r[PC]);
+    }
+}
+
+/// `mov r8, r8`: the Thumb NOP queued after a state-changing MSR.
+const THUMB_NOP: u32 = 0x46C0;
+
+/// 1..=4 internal cycles depending on the multiplier operand's leading bits.
+pub fn multiply_wait(rs: u32, signed: bool) -> i64 {
+    let zero_or_ones = |mask: u32| rs & mask == 0 || (signed && rs & mask == mask);
+    if zero_or_ones(0xFFFF_FF00) {
+        1
+    } else if zero_or_ones(0xFFFF_0000) {
+        2
+    } else if zero_or_ones(0xFF00_0000) {
+        3
+    } else {
+        4
+    }
+}
+
+fn multiply(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
+    let rd = (opcode >> 16 & 0xF) as usize;
+    let rs = (opcode >> 8 & 0xF) as usize;
+    let rm = (opcode & 0xF) as usize;
+    let rn = (opcode >> 12 & 0xF) as usize;
+    if rd != PC {
+        *cycles += multiply_stall(sys, cpu, multiply_wait(cpu.r[rs], false));
+        let product = cpu.r[rm].wrapping_mul(cpu.r[rs]);
+        let result = if opcode & 0x0020_0000 != 0 {
+            product.wrapping_add(cpu.r[rn])
+        } else {
+            product
+        };
+        if opcode & 0x0010_0000 != 0 {
+            set_nz(cpu, result);
+        }
+        cpu.r[rd] = result;
+    }
+    *cycles += region_adjust(sys, cpu);
+}
+
+fn multiply_long(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
+    let rd = (opcode >> 12 & 0xF) as usize;
+    let rd_hi = (opcode >> 16 & 0xF) as usize;
+    let rs = (opcode >> 8 & 0xF) as usize;
+    let rm = (opcode & 0xF) as usize;
+    let signed = opcode & 0x0040_0000 != 0;
+    let accumulate = opcode & 0x0020_0000 != 0;
+    if rd_hi != PC && rd != PC {
+        let product: u64 = if signed {
+            (i64::from(cpu.r[rm] as i32) * i64::from(cpu.r[rs] as i32)) as u64
+        } else {
+            u64::from(cpu.r[rm]) * u64::from(cpu.r[rs])
+        };
+        let result = if accumulate {
+            product.wrapping_add(u64::from(cpu.r[rd]))
+        } else {
+            product
+        };
+        let hi = result >> 32;
+        cpu.r[rd] = result as u32;
+        cpu.r[rd_hi] = if accumulate {
+            cpu.r[rd_hi].wrapping_add(hi as u32)
+        } else {
+            hi as u32
+        };
+        if opcode & 0x0010_0000 != 0 {
+            set_nz(cpu, cpu.r[rd] | cpu.r[rd_hi]);
+            cpu.cpsr = cpu.cpsr & !(1 << 31) | cpu.r[rd_hi] & 0x8000_0000;
+        }
+        *cycles += multiply_stall(sys, cpu, multiply_wait(cpu.r[rs], signed) + 1);
+    }
+    *cycles += region_adjust(sys, cpu);
+}
+
+/// Base, offset and direction of a mode 2/3 address.
+fn addressing(cpu: &Cpu, opcode: u32, offset: u32) -> (u32, u32, bool) {
+    let rn = (opcode >> 16 & 0xF) as usize;
+    let subtract = opcode & 0x0080_0000 == 0;
+    (cpu.r[rn], offset, subtract)
+}
+
+fn scaled_offset(cpu: &Cpu, opcode: u32) -> u32 {
+    let rm = (opcode & 0xF) as usize;
+    let amount = opcode >> 7 & 0x1F;
+    let value = cpu.r[rm];
+    match (opcode >> 5 & 3, amount) {
+        (0, _) => value << amount,
+        (1, 0) => 0,
+        (1, _) => value >> amount,
+        (2, 0) => (value as i32 >> 31) as u32,
+        (2, _) => ((value as i32) >> amount) as u32,
+        (_, 0) => (cpu.cpsr & FLAG_C) << 31 | value >> 1,
+        _ => value.rotate_right(amount),
+    }
+}
+
+fn effective_address(base: u32, offset: u32, subtract: bool) -> u32 {
+    if subtract {
+        base.wrapping_sub(offset)
+    } else {
+        base.wrapping_add(offset)
+    }
+}
+
+/// Mode 2 writeback: the base gets the indexed address for pre-indexed
+/// writes and the shifted address for post-indexed forms.
+fn writeback(cpu: &mut Cpu, sys: &mut System, opcode: u32, indexed: u32, cycles: &mut i64) {
+    let rn = (opcode >> 16 & 0xF) as usize;
+    cpu.r[rn] = indexed;
+    if rn == PC {
+        *cycles += cpu.write_pc(sys, indexed);
+    }
+}
+
+fn load_store(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
+    let rd = (opcode >> 12 & 0xF) as usize;
+    let pre_indexed = opcode & 0x0100_0000 != 0;
+    let writeback_bit = opcode & 0x0020_0000 != 0;
+    let load = opcode & 0x0010_0000 != 0;
+    let byte = opcode & 0x0040_0000 != 0;
+    let offset = if opcode & 0x0200_0000 != 0 {
+        scaled_offset(cpu, opcode)
+    } else {
+        opcode & 0xFFF
+    };
+    let (base, offset, subtract) = addressing(cpu, opcode, offset);
+    let indexed = effective_address(base, offset, subtract);
+    let address = if pre_indexed { indexed } else { base };
+    if load && (!pre_indexed || writeback_bit) {
+        writeback(cpu, sys, opcode, indexed, cycles);
+    }
+    let d = if rd == PC {
+        cpu.r[PC].wrapping_add(4)
+    } else {
+        cpu.r[rd]
+    };
+    if load {
+        let value = if byte {
+            sys.load8(cpu, address, cycles)
+        } else {
+            sys.load32(cpu, address, cycles)
+        };
+        cpu.r[rd] = value;
+        *cycles += region_adjust(sys, cpu);
+        if rd == PC {
+            *cycles += cpu.write_pc(sys, value);
+        }
+    } else {
+        if byte {
+            sys.store8(cpu, address, d as u8, cycles);
+        } else {
+            sys.store32(cpu, address, d, cycles);
+        }
+        *cycles += region_adjust(sys, cpu);
+        if !pre_indexed || writeback_bit {
+            writeback(cpu, sys, opcode, indexed, cycles);
+        }
+    }
+}
+
+fn halfword_transfer(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
+    let rd = (opcode >> 12 & 0xF) as usize;
+    let pre_indexed = opcode & 0x0100_0000 != 0;
+    let writeback_bit = opcode & 0x0020_0000 != 0;
+    let load = opcode & 0x0010_0000 != 0;
+    let offset = if opcode & 0x0040_0000 != 0 {
+        (opcode >> 4 & 0xF0) | (opcode & 0xF)
+    } else {
+        cpu.r[(opcode & 0xF) as usize]
+    };
+    let (base, offset, subtract) = addressing(cpu, opcode, offset);
+    let indexed = effective_address(base, offset, subtract);
+    let address = if pre_indexed { indexed } else { base };
+    let writes_back = !pre_indexed || writeback_bit;
+    if load && writes_back {
+        writeback(cpu, sys, opcode, indexed, cycles);
+    }
+    if load {
+        let value = match (opcode >> 5 & 3, address & 1) {
+            (1, _) => sys.load16(cpu, address, cycles),
+            (2, _) => sys.load8(cpu, address, cycles) as u8 as i8 as u32,
+            (3, 0) => sys.load16(cpu, address, cycles) as u16 as i16 as u32,
+            (3, _) => sys.load16(cpu, address, cycles) as u8 as i8 as u32,
+            _ => 0,
+        };
+        cpu.r[rd] = value;
+        *cycles += region_adjust(sys, cpu);
+        if rd == PC {
+            *cycles += cpu.write_pc(sys, value);
+        }
+    } else {
+        let d = if rd == PC {
+            cpu.r[PC].wrapping_add(4)
+        } else {
+            cpu.r[rd]
+        };
+        sys.store16(cpu, address, d as u16, cycles);
+        *cycles += region_adjust(sys, cpu);
+        if writes_back {
+            writeback(cpu, sys, opcode, indexed, cycles);
+        }
+    }
+}
+
+fn swap(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
+    let rm = (opcode & 0xF) as usize;
+    let rd = (opcode >> 12 & 0xF) as usize;
+    let rn = (opcode >> 16 & 0xF) as usize;
+    let address = cpu.r[rn];
+    let d = cpu.r[rm];
+    if opcode & 0x0040_0000 != 0 {
+        let value = sys.load8(cpu, address, cycles);
+        sys.store8(cpu, address, d as u8, cycles);
+        cpu.r[rd] = value;
+    } else {
+        let value = sys.load32(cpu, address, cycles);
+        sys.store32(cpu, address, d, cycles);
+        cpu.r[rd] = value;
+    }
+    *cycles += region_adjust(sys, cpu);
+}
+
+fn branch(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
+    if opcode & 0x0FFF_FFF0 == 0x012F_FF10 {
+        let operand = cpu.r[(opcode & 0xF) as usize];
+        *cycles += bx(cpu, sys, operand);
+        return;
+    }
+    if opcode & 0x0100_0000 != 0 {
+        cpu.r[LR] = cpu.r[PC].wrapping_sub(4);
+    }
+    let offset = ((opcode << 8) as i32 >> 6) as u32;
+    *cycles += cpu.write_pc(sys, cpu.r[PC].wrapping_add(offset));
+}
+
+/// Branch and exchange: bit 0 of the target selects Thumb.
+pub fn bx(cpu: &mut Cpu, sys: &mut System, target: u32) -> i64 {
+    cpu.set_execution_mode(target & 1 != 0);
+    cpu.write_pc(sys, target & !1)
+}
+
+fn block_transfer(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
+    let rn = (opcode >> 16 & 0xF) as usize;
+    let list = (opcode & 0xFFFF) as u16;
+    let load = opcode & 0x0010_0000 != 0;
+    let writeback_bit = opcode & 0x0020_0000 != 0;
+    let user_bank = opcode & 0x0040_0000 != 0;
+    let before = opcode & 0x0100_0000 != 0;
+    let up = opcode & 0x0080_0000 != 0;
+    let pc_in_list = list & 0x8000 != 0 || list == 0;
+    let mode = cpu.privilege_mode();
+    if user_bank && !(load && pc_in_list) {
+        cpu.set_privilege_mode(MODE_SYSTEM);
+    }
+    let block = Block { load, before, up };
+    let end = sys.transfer_block(cpu, cpu.r[rn], list, block, cycles);
+    if writeback_bit && (list >> rn & 1 == 0) {
+        cpu.r[rn] = end;
+    }
+    if user_bank && !(load && pc_in_list) {
+        cpu.set_privilege_mode(mode);
+    } else if load && pc_in_list && !matches!(mode, MODE_SYSTEM | MODE_USER) {
+        cpu.cpsr = cpu.spsr;
+        cpu.read_cpsr(sys);
+    }
+    if load && pc_in_list {
+        *cycles += cpu.write_pc(sys, cpu.r[PC]);
+    }
+    *cycles += region_adjust(sys, cpu);
+}

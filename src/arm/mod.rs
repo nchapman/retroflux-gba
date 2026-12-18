@@ -1,0 +1,307 @@
+//! ARM7TDMI interpreter core: register file, modes, exceptions and the run loop.
+//!
+//! The core keeps `r[15]` with the architecture's "instruction plus 8" (ARM)
+//! or "plus 4" (Thumb) convention during execution, a prefetched next word for
+//! the pipeline and open-bus reads, and the active code region's mask. All
+//! cycle accounting is charged to [`Cpu::cycles`] by the executors and the bus.
+
+pub mod a32;
+pub mod ops;
+pub mod t16;
+
+use crate::gba::System;
+
+/// Register index of the stack pointer.
+pub const SP: usize = 13;
+/// Register index of the link register.
+pub const LR: usize = 14;
+/// Register index of the program counter.
+pub const PC: usize = 15;
+
+/// CPSR mode field: User.
+pub const MODE_USER: u32 = 0x10;
+/// CPSR mode field: Fast Interrupt.
+pub const MODE_FIQ: u32 = 0x11;
+/// CPSR mode field: Interrupt.
+pub const MODE_IRQ: u32 = 0x12;
+/// CPSR mode field: Supervisor.
+pub const MODE_SUPERVISOR: u32 = 0x13;
+/// CPSR mode field: Abort.
+pub const MODE_ABORT: u32 = 0x17;
+/// CPSR mode field: Undefined.
+pub const MODE_UNDEFINED: u32 = 0x1B;
+/// CPSR mode field: System (shares User registers).
+pub const MODE_SYSTEM: u32 = 0x1F;
+
+/// CPSR negative flag.
+pub const FLAG_N: u32 = 1 << 31;
+/// CPSR zero flag.
+pub const FLAG_Z: u32 = 1 << 30;
+/// CPSR carry flag.
+pub const FLAG_C: u32 = 1 << 29;
+/// CPSR overflow flag.
+pub const FLAG_V: u32 = 1 << 28;
+/// CPSR IRQ disable bit.
+pub const PSR_I: u32 = 1 << 7;
+/// CPSR FIQ disable bit.
+pub const PSR_F: u32 = 1 << 6;
+/// CPSR Thumb state bit.
+pub const PSR_T: u32 = 1 << 5;
+const PSR_MODE: u32 = 0x1F;
+
+const SP_SYSTEM: u32 = 0x0300_7F00;
+const SP_IRQ: u32 = 0x0300_7FA0;
+const SP_SUPERVISOR: u32 = 0x0300_7FE0;
+
+const BASE_SWI: u32 = 0x08;
+const BASE_IRQ: u32 = 0x18;
+
+/// Register banks: 0 is the shared user/System set (a scratch for SPSR), 1 FIQ,
+/// 2 IRQ, 3 Supervisor, 4 Abort, 5 Undefined.
+#[derive(Clone, Copy, Debug, Default)]
+struct Banks {
+    sp_lr: [[u32; 2]; 6],
+    /// FIQ's r8-r12 followed by the shared r8-r12 saved while FIQ runs.
+    fiq_r8_r12: [u32; 10],
+    spsr: [u32; 6],
+}
+
+/// CPU state for one machine.
+#[derive(Clone, Debug)]
+pub struct Cpu {
+    /// General registers r0–r15 of the current bank.
+    pub r: [u32; 16],
+    banks: Banks,
+    /// Current program status register.
+    pub cpsr: u32,
+    /// Saved status of the current mode's bank.
+    pub spsr: u32,
+    /// Prefetch queue: the instruction about to execute and the word after it.
+    pub prefetch: [u32; 2],
+    /// Top byte of the address of the code being executed.
+    pub active_region: u8,
+    /// Address mask of the active code region; bit 1 tracks Thumb fetches.
+    pub active_mask: u32,
+    /// Base offset of the active code window (the VRAM bank for region 6).
+    pub active_offset: usize,
+    /// Cycles since the last event service.
+    pub cycles: i64,
+    /// Run until `cycles` reaches this.
+    pub next_event: i64,
+    /// Set by HALTCNT until an interrupt request releases it.
+    pub halted: bool,
+}
+
+impl Cpu {
+    /// Power-on state before the firmware or cartridge entry is selected.
+    pub fn new() -> Self {
+        let mut cpu = Self {
+            r: [0; 16],
+            banks: Banks::default(),
+            cpsr: MODE_SYSTEM,
+            spsr: 0,
+            prefetch: [0; 2],
+            active_region: 0,
+            active_mask: 0,
+            active_offset: 0,
+            cycles: 0,
+            next_event: 0,
+            halted: false,
+        };
+        // Firmware hand-off leaves System's SP set; IRQ and Supervisor get
+        // their own stacks, the remaining banks start empty.
+        cpu.r[SP] = SP_SYSTEM;
+        cpu.banks.sp_lr[2][0] = SP_IRQ;
+        cpu.banks.sp_lr[3][0] = SP_SUPERVISOR;
+        cpu.cpsr = MODE_SYSTEM | FLAG_C;
+        cpu
+    }
+
+    /// True while executing the 16-bit instruction set.
+    pub fn thumb(&self) -> bool {
+        self.cpsr & PSR_T != 0
+    }
+
+    /// CPSR of the current mode's saved status (SPSR) bank.
+    pub fn mode(&self) -> u32 {
+        self.cpsr & PSR_MODE
+    }
+
+    /// Mode field with User reported as System, its register bank.
+    pub fn privilege_mode(&self) -> u32 {
+        let mode = self.mode();
+        if mode == MODE_USER { MODE_SYSTEM } else { mode }
+    }
+
+    fn bank(mode: u32) -> usize {
+        match mode {
+            MODE_FIQ => 1,
+            MODE_IRQ => 2,
+            MODE_SUPERVISOR => 3,
+            MODE_ABORT => 4,
+            MODE_UNDEFINED => 5,
+            _ => 0,
+        }
+    }
+
+    /// Switch banked registers and SPSR for a new privilege mode.
+    pub(crate) fn set_privilege_mode(&mut self, mode: u32) {
+        let current = self.mode();
+        if mode == current {
+            return;
+        }
+        let new_bank = Self::bank(mode);
+        let old_bank = Self::bank(current);
+        if new_bank != old_bank {
+            if mode == MODE_FIQ || current == MODE_FIQ {
+                let (old_fiq, new_fiq) = if old_bank == 1 { (1, 0) } else { (0, 1) };
+                for i in 0..5 {
+                    self.banks.fiq_r8_r12[old_fiq * 5 + i] = self.r[8 + i];
+                }
+                for i in 0..5 {
+                    self.r[8 + i] = self.banks.fiq_r8_r12[new_fiq * 5 + i];
+                }
+            }
+            self.banks.sp_lr[old_bank] = [self.r[SP], self.r[LR]];
+            [self.r[SP], self.r[LR]] = self.banks.sp_lr[new_bank];
+            self.banks.spsr[old_bank] = self.spsr;
+            self.spsr = self.banks.spsr[new_bank];
+        }
+        self.cpsr = (self.cpsr & !PSR_MODE) | mode;
+    }
+
+    /// Switch execution state. Ends the current run segment so pending events
+    /// are serviced at the mode boundary.
+    fn set_execution_mode(&mut self, thumb: bool) {
+        if thumb == self.thumb() {
+            return;
+        }
+        if thumb {
+            self.cpsr |= PSR_T;
+            self.active_mask |= 2;
+        } else {
+            self.cpsr &= !PSR_T;
+            self.active_mask &= !2;
+        }
+        self.next_event = self.cycles;
+    }
+
+    /// Re-read the CPSR after an exception return: apply the mode and re-test
+    /// pending interrupts.
+    pub(crate) fn read_cpsr(&mut self, sys: &mut System) {
+        self.set_execution_mode(self.cpsr & PSR_T != 0);
+        self.set_privilege_mode(self.cpsr & PSR_MODE);
+        sys.test_irq(0);
+    }
+
+    /// Instruction width of the current state.
+    fn width(&self) -> u32 {
+        if self.thumb() { 2 } else { 4 }
+    }
+
+    /// Point the pipeline at `address`: refills both slots and charges the
+    /// non-sequential plus sequential fetch of the new region.
+    pub(crate) fn write_pc(&mut self, sys: &mut System, address: u32) -> i64 {
+        let width = self.width();
+        let pc = address & !(width - 1);
+        let (nonseq, seq) = sys.set_active_region(self, pc);
+        self.prefetch[0] = sys.fetch(self, pc);
+        self.r[PC] = pc.wrapping_add(width);
+        self.prefetch[1] = sys.fetch(self, self.r[PC]);
+        i64::from(2 + nonseq + seq)
+    }
+
+    /// Reset the pipeline at `address` after a reset or firmware hand-off.
+    pub fn jump(&mut self, sys: &mut System, address: u32) {
+        self.write_pc(sys, address);
+    }
+
+    fn raise_exception(&mut self, sys: &mut System, vector: u32, link: u32, mode: u32) {
+        let cpsr = self.cpsr;
+        self.set_privilege_mode(mode);
+        self.r[LR] = link;
+        self.set_execution_mode(false);
+        self.write_pc(sys, vector);
+        self.spsr = cpsr;
+        self.cpsr |= PSR_I;
+    }
+
+    /// Take an IRQ if the I flag is clear. The handler resumes after the
+    /// interrupted instruction with `lr - 4`.
+    pub fn raise_irq(&mut self, sys: &mut System) {
+        if self.cpsr & PSR_I != 0 {
+            return;
+        }
+        let link = self.r[PC].wrapping_sub(self.width()).wrapping_add(4);
+        self.raise_exception(sys, BASE_IRQ, link, MODE_IRQ);
+        self.halted = false;
+    }
+
+    /// Take a software interrupt in Supervisor mode.
+    pub fn raise_swi(&mut self, sys: &mut System) {
+        let link = self.r[PC].wrapping_sub(self.width());
+        self.raise_exception(sys, BASE_SWI, link, MODE_SUPERVISOR);
+    }
+
+    /// ARM condition code evaluation.
+    pub fn condition(&self, cond: u8) -> bool {
+        let n = self.cpsr & FLAG_N != 0;
+        let z = self.cpsr & FLAG_Z != 0;
+        let c = self.cpsr & FLAG_C != 0;
+        let v = self.cpsr & FLAG_V != 0;
+        match cond {
+            0x0 => z,
+            0x1 => !z,
+            0x2 => c,
+            0x3 => !c,
+            0x4 => n,
+            0x5 => !n,
+            0x6 => v,
+            0x7 => !v,
+            0x8 => c && !z,
+            0x9 => !c || z,
+            0xA => n == v,
+            0xB => n != v,
+            0xC => !z && n == v,
+            0xD => z || n != v,
+            _ => false,
+        }
+    }
+}
+
+impl Default for Cpu {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Execute instructions until `cycles` reaches `next_event`.
+pub fn run(cpu: &mut Cpu, sys: &mut System) {
+    while cpu.cycles < cpu.next_event {
+        step(cpu, sys);
+    }
+}
+
+/// Execute a single instruction in the current state.
+pub fn step(cpu: &mut Cpu, sys: &mut System) {
+    if cpu.thumb() {
+        t16::step(cpu, sys);
+    } else {
+        a32::step(cpu, sys);
+    }
+}
+
+/// Address of the instruction about to execute (the pipeline's first slot).
+pub fn opcode(cpu: &Cpu) -> u32 {
+    cpu.prefetch[0]
+}
+
+/// Advance the pipeline by one instruction: the queued word becomes the
+/// instruction, and the slot it frees is refilled from the new PC.
+pub fn advance_pipeline(cpu: &mut Cpu, sys: &mut System) {
+    let width = cpu.width();
+    let pc = cpu.r[PC].wrapping_add(width);
+    cpu.r[PC] = pc;
+    cpu.prefetch[0] = cpu.prefetch[1];
+    cpu.prefetch[1] = sys.fetch(cpu, pc);
+}

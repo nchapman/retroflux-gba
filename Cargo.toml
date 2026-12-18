@@ -26,6 +26,7 @@ retroflux-sdk.workspace = true
 
 [dev-dependencies]
 retroflux-test-host.workspace = true
+sha2 = "0.11.3"
 
 [lints]
 workspace = true

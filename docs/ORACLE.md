@@ -15,12 +15,12 @@ Measured with `tests/probes/reset_regs.s`:
 |---|---|
 | r0–r3 | 0 |
 | r4–r12 | not drawn by the probe; the oracle zeroes the whole register file at reset |
-| SP (all banked copies) | `0x03007FF0` |
+| SP | System/User `0x03007F00`, IRQ `0x03007FA0`, Supervisor `0x03007FE0`, FIQ 0 (banks verified with a separate mode-switch probe) |
 | LR | `0x08000000` (System bank) |
 | PC | `0x08000000` in ARM mode, state System, CPSR flags `C=1`, `I=0` |
 | POSTFLG | 1, WAITCNT 0, VCOUNT `0x7E` |
 | I/O defaults (`GBAIOInit`) | DISPCNT `0x0080`, KEYINPUT `0x3FF`, SOUNDBIAS `0x200`, BG2/3 PA/PD `0x100` |
-| Video phase | Starts at line 126; 117 cycles later the first HBlank event fires. The first frontend step therefore covers a partial interval before the line-160 VBlank ends it. Steady-state frames are 280,896 cycles. |
+| Video phase | Starts at line 126; the first HBlank event fires 89 cycles after the first instruction (measured: a DISPSTAT read starting at cycle 88 still sees no HBlank, one at 89 does; the bit clears for a read at 313 and the second HBlank is visible from 1321). The first frontend step therefore covers a partial interval before the line-160 VBlank ends it. Steady-state frames are 280,896 cycles. |
 
 The frame a frontend receives is the one rendered up to entry into VBlank
 (line 160). `DISPCNT=0x80` at reset means untouched output is forced blank.
@@ -47,17 +47,18 @@ property of the wrapper's moving-average drain, not a per-frame constant.
 
 ## Video timeline
 
-Read (`video.c` `_startHdraw`/`_startHblank`, `GBAIsMB` not involved). One
-alternating event drives the display; each firing reschedules itself with
-`period - cyclesLate`, so the schedule stays absolute despite late service:
+Read (`video.c` `_startHdraw`/`_startHblank`) and measured with 1-cycle
+DISPSTAT-read steps. One alternating event drives the display; each firing
+reschedules itself with `period - cyclesLate`, so the schedule stays absolute
+despite late service:
 
-- **HDraw start** (960 cycles after the previous HBlank start): VCOUNT
+- **HDraw start** (224 cycles after the HBlank start): VCOUNT
   increments (wrapping at 228), the HBlank flag clears, the VCount flag and
   its IRQ are evaluated against DISPSTAT bits 8–15/5. At VCOUNT 0 a frame
   starts; at 160 the VBlank flag sets, the frame is finished and presented,
   VBlank DMA runs, the VBlank IRQ is raised (if DISPSTAT bit 3), the frame
   counter increments and the frontend step ends; at 227 the VBlank flag clears.
-- **HBlank start** (272 cycles after the previous HDraw start): the HBlank
+- **HBlank start** (1008 cycles after the HDraw start): the HBlank
   flag sets, scanline `VCOUNT` is rasterized from the register and memory
   state *at that instant* (so mid-line writes are not visible until the next
   line), HBlank DMA runs for VCOUNT < 160, display-start DMA runs for VCOUNT
@@ -68,6 +69,17 @@ So the frame handed to the frontend contains lines 0–159 rasterized at their
 respective HBlank starts, ending with the HDraw event of line 160. The CPU
 runs until the next event's absolute time; an instruction that crosses that
 time completes first and the event is serviced late by the overrun.
+
+## Timers
+
+Read (`timer.c`, `io.c` `GBAIORead`) and measured. A timer's time is the
+scheduler clock plus the cycles of the instruction in flight, masked to the
+prescaler tick. Enabling a timer starts it at the start of the enabling store;
+a TMCNT_L read returns the counter two cycles before the reading instruction
+starts (the read itself costs those two cycles). Measured after enabling at
+the end of a 9-cycle I/O store: 7 immediately, 67 after ten `nop`s, 127 after
+twenty, 16 after an I/O `strh` (9), 17 after an I/O `ldr` (10), 22 after a
+VRAM `strh` (15).
 
 ## Interrupts, HALT and IntrWait
 
