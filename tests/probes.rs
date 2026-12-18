@@ -3,7 +3,7 @@
 //! `tools/record_probes.py` recorded `tests/probes/expected`.
 //!
 //! Sample counts per step are recorded alongside the hashes; they are
-//! compared once audio presentation matches the reference's drain.
+//! compared on every step, independently of audio content.
 
 use std::{path::PathBuf, process::Command};
 
@@ -14,7 +14,22 @@ use sha2::{Digest, Sha256};
 
 /// Probes whose frames the machine reproduces. Add a probe here once it
 /// matches; a probe listed but not matching fails the test.
-const MATCHING: [&str; 5] = ["colors", "reset_regs", "spin", "intrwait", "irqonly"];
+const MATCHING: &[&str] = &[
+    "serial",
+    "flash",
+    "flashbusy",
+    "prefetch",
+    "biosdata",
+    "layers",
+    "videoaffine",
+    "videoobj",
+    "colors",
+    "reset_regs",
+    "spin",
+    "intrwait",
+    "irqonly",
+    "ldmstall",
+];
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -56,14 +71,114 @@ fn expected(name: &str) -> Vec<(usize, String, usize)> {
         .collect()
 }
 
+fn audio_digest(name: &str) -> String {
+    let rom = build_probe(name);
+    let mut host = TestHost::<Core>::load(Content::Bytes(&rom)).unwrap();
+    host.run_frames(3).unwrap();
+    let mut hash = Sha256::new();
+    for pair in host.audio.samples() {
+        hash.update(pair.left.to_le_bytes());
+        hash.update(pair.right.to_le_bytes());
+    }
+    hash.finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[test]
+fn routing_and_envelope_match_the_reference() {
+    assert_eq!(
+        audio_digest("envelope"),
+        "6a3995d71102c3b0c434ad3e6c549e329b82e79957a9913c8b37b0ee1c1b99d2"
+    );
+}
+
+#[test]
+fn wave_ram_matches_the_reference() {
+    assert_eq!(
+        audio_digest("wave"),
+        "1f806d74b2364a5660207767a9e885db3832ea910cdaadd6e1eb9a0d336b322d"
+    );
+}
+
+#[test]
+fn noise_matches_the_reference() {
+    assert_eq!(
+        audio_digest("noise"),
+        "1cfb3ec2e40a2640851c3b2bf420dca5db6da2df5773ac8f11bf59cb474b3d97"
+    );
+}
+
+#[test]
+fn timer_overflow_phase_matches_the_reference() {
+    assert_eq!(
+        audio_digest("dacphase"),
+        "2f26d7edcf25cd271c706d117a9b3c743c4f5491dd6f88d10f0f6cef12463096"
+    );
+}
+
+#[test]
+fn square_wave_matches_the_reference() {
+    assert_eq!(
+        audio_digest("square"),
+        "31b114d2d0f7fa5f4207b88a8d33134b25aa4faa68171835a4040c67e987ec67"
+    );
+}
+
+#[test]
+fn timer_clocked_pcm_matches_the_reference() {
+    assert_eq!(
+        audio_digest("direct"),
+        "6d195d88bb1f0445dcd00526aa915cc659471008fe9a9e83819f21ca3c474f28"
+    );
+    let rom = build_probe("direct");
+    let mut host = TestHost::<Core>::load(Content::Bytes(&rom)).unwrap();
+    host.run_frames(1).unwrap();
+    let actual: Vec<_> = host
+        .audio
+        .samples()
+        .iter()
+        .take(16)
+        .map(|s| (s.left, s.right))
+        .collect();
+    assert_eq!(
+        actual,
+        [
+            (0, 0),
+            (0, 0),
+            (0, 0),
+            (0, 0),
+            (0, 0),
+            (8, 2),
+            (-14, -4),
+            (44, 2),
+            (-26, 7),
+            (113, -8),
+            (55, 26),
+            (896, 146),
+            (5033, 1190),
+            (5006, 448),
+            (793, -4803),
+            (-599, -4244)
+        ]
+    );
+}
+
 #[test]
 fn probes_present_the_reference_frames() {
     for name in MATCHING {
         let rom = build_probe(name);
         let recorded = expected(name);
         let mut host = TestHost::<Core>::load(Content::Bytes(&rom)).expect("load probe");
-        for (step, digest, _samples) in &recorded {
+        for (step, digest, samples) in &recorded {
+            let before = host.audio.samples().len();
             host.run_frames(1).expect("run one step");
+            assert_eq!(
+                host.audio.samples().len() - before,
+                *samples,
+                "{name}: audio count at step {step}"
+            );
             let frame = host.video.last_frame().expect("presented frame");
             let actual: String = Sha256::digest(frame.data)
                 .iter()

@@ -5,13 +5,14 @@
 //! scanline is rendered when its HBlank starts, from the register state at
 //! that moment. Frames end when VCOUNT reaches 160 at the start of HDraw.
 
+mod layers;
+
 use super::{System, dma, io};
 use crate::timeline::Event;
 
-/// Cycles from the first instruction to the first HBlank of line 126 when the
-/// firmware is skipped. Measured against the reference: a DISPSTAT read
-/// starting 88 cycles in still sees no HBlank, one starting 89 cycles in does.
-pub const SKIP_BIOS_DELAY: i64 = 89;
+/// HBlank on line 126 starts 89 cycles after the first instruction,
+/// which executes at master cycle 28 on a skipped-firmware boot.
+pub const SKIP_BIOS_DELAY: i64 = 117;
 /// Cycles of drawing per line.
 pub const HDRAW_LENGTH: i64 = 1008;
 /// Cycles of HBlank per line.
@@ -65,8 +66,9 @@ const ENABLED_MAX: i32 = 4;
 pub struct Renderer {
     /// Row being composed during HBlank.
     row: Vec<u16>,
-    /// BG2 reference point, tracked as the oracle's renderer does: 28.4 fixed
-    /// point, reloaded from BG2X/BG2Y at frame end and on register writes.
+    sprites: Vec<layers::Sprite>,
+    /// BG2 signed 20.8 reference point. Reload from BG2X/BG2Y at frame
+    /// end and on register writes.
     pub sx: i32,
     /// Vertical reference point.
     pub sy: i32,
@@ -75,7 +77,7 @@ pub struct Renderer {
     /// Vertical reference point reload value.
     pub refy: i32,
     /// Per-pixel steps (BG2PA, BG2PC) and per-line steps (BG2PB, BG2PD),
-    /// named as the oracle names them. Stored unextended, as the oracle does.
+    /// stored as signed 8.8 fixed-point values.
     /// Horizontal step per pixel (BG2PA).
     pub dx: i32,
     /// Horizontal step per line (BG2PB).
@@ -87,7 +89,6 @@ pub struct Renderer {
     /// Enable counters per background: 0 off, 4 on, 1..3 being enabled one
     /// step per drawn line, negative being disabled early. A layer enabled
     /// mid-frame in a bitmap mode only draws two lines later.
-    /// Enable counters per background: 0 off, 4 on, 1..3 being
     pub enabled: [i32; 4],
     /// Line that follows the one being drawn; 0 at frame start.
     pub next_y: usize,
@@ -203,6 +204,7 @@ impl Renderer {
     fn new() -> Self {
         Self {
             row: vec![0; super::WIDTH],
+            sprites: vec![layers::Sprite::default(); super::WIDTH],
             sx: 0,
             sy: 0,
             refx: 0,
@@ -241,19 +243,19 @@ impl Renderer {
                 value
             }
             io::BG2PA => {
-                self.dx = i32::from(value);
+                self.dx = i32::from(value as i16);
                 value
             }
             io::BG2PB => {
-                self.dmx = i32::from(value);
+                self.dmx = i32::from(value as i16);
                 value
             }
             io::BG2PC => {
-                self.dy = i32::from(value);
+                self.dy = i32::from(value as i16);
                 value
             }
             io::BG2PD => {
-                self.dmy = i32::from(value);
+                self.dmy = i32::from(value as i16);
                 value
             }
             0x028..=0x02F => {
@@ -266,7 +268,7 @@ impl Renderer {
                 } else {
                     bits & 0xFFFF_0000 | u32::from(value)
                 };
-                // The upper half is sign-extended to 28.4.
+                // The upper half is sign-extended from 28 bits.
                 *reference = if high {
                     (bits << 4) as i32 >> 4
                 } else {
@@ -306,7 +308,7 @@ impl Renderer {
     }
 
     /// Compose line `y` from the current register state and advance the
-    /// bitmap background's tracked line. Forced-blank lines skip both.
+    /// BG2 reference point. Forced-blank lines skip both.
     fn scanline(&mut self, sys: &System, y: usize) -> &[u16] {
         self.next_y = if y == super::HEIGHT - 1 { 0 } else { y + 1 };
         let dispcnt = sys.reg(io::DISPCNT);
@@ -314,8 +316,13 @@ impl Renderer {
             self.forced_blank();
             return &self.row;
         }
-        self.render_line(sys, dispcnt);
-        if dispcnt & 7 != 0 && self.enabled[2] == ENABLED_MAX {
+        let mode = dispcnt & 7;
+        if mode <= 1 {
+            self.tile_line(sys, y, mode);
+        } else {
+            self.render_line(sys, dispcnt);
+        }
+        if mode != 0 && self.enabled[2] == ENABLED_MAX {
             self.sx += self.dmx;
             self.sy += self.dmy;
         }

@@ -9,7 +9,7 @@
 //! (`docs/ORACLE.md`).
 
 use crate::arm::{self, Cpu};
-use crate::gba::{System, io};
+use crate::gba::{System, affine, io, unpack};
 
 /// SoftReset: resets the stacks and IWRAM tail, restarts at the entry point.
 pub const SOFT_RESET: u8 = 0x00;
@@ -95,6 +95,8 @@ const MULTI_BOOT_FLAG: usize = 0x7FFA;
 const IWRAM_RESET_TAIL: usize = 0x200;
 /// Firmware return value left in r3 by the arithmetic and copy services.
 const R3_MARKER: u32 = 0x170;
+/// Work RAM base: the data services refuse sources below it.
+const BASE_WRAM: u32 = 0x0200_0000;
 
 /// The firmware image assembled from `bios.S`.
 pub fn image() -> &'static [u8] {
@@ -132,6 +134,9 @@ pub fn swi(cpu: &mut Cpu, sys: &mut System, immediate: u8) {
 /// Run a high-level service, or raise the exception for one the firmware
 /// image implements.
 fn service(cpu: &mut Cpu, sys: &mut System, immediate: u8) -> Service {
+    if let Some(service) = data(cpu, sys, immediate) {
+        return service;
+    }
     match immediate {
         SOFT_RESET => {
             soft_reset(cpu, sys);
@@ -194,10 +199,50 @@ fn service(cpu: &mut Cpu, sys: &mut System, immediate: u8) -> Service {
             cpu.raise_swi(sys);
             Service::Firmware
         }
-        // The affine, unpacking, unfiltering and decompression services are
-        // not modeled yet: they charge the call and return with no effect.
         _ => Service::Call,
     }
+}
+
+/// The affine, unpacking, unfiltering and decompression services
+/// (`unpack`, `affine`), or `None` for any other service number.
+fn data(cpu: &mut Cpu, sys: &mut System, immediate: u8) -> Option<Service> {
+    // Decompression and unfiltering sources must sit in a RAM or cartridge
+    // region; a refused call charges the call and returns.
+    let ram_source = cpu.r[0] & 0x0E00_0000 != 0;
+    match immediate {
+        BG_AFFINE_SET => affine::background(cpu, sys),
+        OBJ_AFFINE_SET => affine::object(cpu, sys),
+        BIT_UNPACK => {
+            if cpu.r[0] >= BASE_WRAM {
+                unpack::bit_unpack(cpu, sys);
+            }
+        }
+        LZ77_UNCOMP_WRAM | LZ77_UNCOMP_VRAM => {
+            if ram_source {
+                let halfwords = immediate == LZ77_UNCOMP_VRAM;
+                return Some(Service::Routine(unpack::lz77(cpu, sys, halfwords)));
+            }
+        }
+        HUFFMAN_UNCOMP => {
+            if ram_source {
+                unpack::huffman(cpu, sys);
+            }
+        }
+        RL_UNCOMP_WRAM | RL_UNCOMP_VRAM => {
+            if ram_source {
+                unpack::run_length(cpu, sys, immediate == RL_UNCOMP_VRAM);
+            }
+        }
+        DIFF_8BIT_UNFILTER_WRAM | DIFF_8BIT_UNFILTER_VRAM | DIFF_16BIT_UNFILTER => {
+            if ram_source {
+                let wide_in = immediate == DIFF_16BIT_UNFILTER;
+                let wide_out = immediate != DIFF_8BIT_UNFILTER_WRAM;
+                unpack::unfilter(cpu, sys, wide_in, wide_out);
+            }
+        }
+        _ => return None,
+    }
+    Some(Service::Call)
 }
 
 /// Charge the dispatcher's prologue and the fetch of the service number.

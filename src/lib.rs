@@ -79,8 +79,40 @@ const INPUT_DESCRIPTORS: &[InputDescriptor] = &[
     },
 ];
 
-/// The cartridge machine behind the native SDK and the libretro export.
-pub struct Core(gba::Gba);
+/// The cartridge machine behind the native SDK and the libretro export,
+/// with the audio drain the reference frontend applies to it.
+pub struct Core {
+    machine: gba::Gba,
+    drain: Drain,
+}
+
+/// How the reference frontend paces audio: each step it releases a 180-step
+/// moving average of the mixer's queue depth, truncated and bounded by what
+/// is queued. The average starts at a frame's nominal sample count and
+/// survives a reset.
+struct Drain {
+    average: f32,
+}
+
+impl Drain {
+    /// Weight of the latest queue depth in the average.
+    const ALPHA: f32 = 1.0 / 180.0;
+
+    fn new() -> Self {
+        Self {
+            average: gba::audio::NOMINAL_SAMPLES as f32,
+        }
+    }
+
+    /// Samples to release from a queue of `available` samples.
+    fn release(&mut self, available: u32) -> usize {
+        if available == 0 {
+            return 0;
+        }
+        self.average = Self::ALPHA * available as f32 + (1.0 - Self::ALPHA) * self.average;
+        (self.average as usize).min(available as usize)
+    }
+}
 
 impl Emulator for Core {
     const INFO: CoreInfo = CoreInfo {
@@ -101,7 +133,10 @@ impl Emulator for Core {
                 bytes.to_vec()
             }
         };
-        Ok(Self(gba::Gba::new(rom)))
+        Ok(Self {
+            machine: gba::Gba::new(rom),
+            drain: Drain::new(),
+        })
     }
 
     fn av_info(&self) -> AvInfo {
@@ -112,7 +147,7 @@ impl Emulator for Core {
                 aspect_ratio: Some(1.5),
             },
             frames_per_second: gba::FRAME_RATE,
-            sample_rate_hz: f64::from(gba::SAMPLE_RATE),
+            sample_rate_hz: f64::from(gba::audio::SAMPLE_RATE),
         }
     }
 
@@ -135,30 +170,38 @@ impl Emulator for Core {
                 pressed |= key;
             }
         }
-        self.0.set_keys(pressed);
-        self.0.run_frame();
+        self.machine.set_keys(pressed);
+        self.machine.run_frame();
         frame.present_rgb565(
-            &self.0.sys.video.output,
+            &self.machine.sys.video.output,
             gba::WIDTH as u32,
             gba::HEIGHT as u32,
             gba::WIDTH,
         )?;
-        // Silence until the sound chips are modeled; the count is the frame's
-        // share of the sample rate.
-        let samples = vec![StereoSample { left: 0, right: 0 }; gba::SAMPLES_PER_FRAME];
-        frame.write_audio(&samples)?;
+        let released = self.drain.release(self.machine.sys.audio.available());
+        let samples: Vec<_> = self
+            .machine
+            .sys
+            .audio
+            .take(released)?
+            .into_iter()
+            .map(|[left, right]| StereoSample { left, right })
+            .collect();
+        if !samples.is_empty() {
+            frame.write_audio(&samples)?;
+        }
         Ok(Step::Continue)
     }
 
     fn system_ram(&self) -> &[u8] {
-        &self.0.sys.mem.ewram
+        &self.machine.sys.mem.ewram
     }
 
     fn video_ram(&self) -> &[u8] {
-        &self.0.sys.mem.vram
+        &self.machine.sys.mem.vram
     }
 
     fn reset(&mut self) {
-        self.0.reset();
+        self.machine.reset();
     }
 }

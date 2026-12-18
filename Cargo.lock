@@ -98,6 +98,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "blip_buf"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "52e1842dbecf7006b0745567084d53b2f90cd1a826083c41ddc01bd2a4e467e6"
+
+[[package]]
 name = "block-buffer"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -821,6 +827,7 @@ dependencies = [
 name = "retroflux-gba"
 version = "0.1.0"
 dependencies = [
+ "blip_buf",
  "retroflux-sdk",
  "retroflux-test-host",
  "sha2",

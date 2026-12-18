@@ -151,6 +151,9 @@ def main():
             class LogCB(ctypes.Structure):
                 _fields_ = [("log", type(log))]
 
+            # The core keeps the function pointer past this call; the owning
+            # Python object must outlive the environment callback.
+            persistent.append(log)
             ctypes.cast(data, ctypes.POINTER(LogCB))[0].log = log
         elif cmd == GET_LANGUAGE:
             ctypes.cast(data, ctypes.POINTER(ctypes.c_int))[0] = 0
@@ -202,7 +205,7 @@ def main():
 
     @ctypes.CFUNCTYPE(ctypes.c_int16, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint)
     def input_state(port, device, index, cid):
-        if device == 1 and cid == 16:
+        if device == 1 and cid == 256:  # RETRO_DEVICE_ID_JOYPAD_MASK
             return state.get("mask", 0)
         if device == 1:
             return 1 if (state.get("mask", 0) >> cid) & 1 else 0

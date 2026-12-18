@@ -196,7 +196,7 @@ impl Cpu {
     pub(crate) fn read_cpsr(&mut self, sys: &mut System) {
         self.set_execution_mode(self.cpsr & PSR_T != 0);
         self.set_privilege_mode(self.cpsr & PSR_MODE);
-        sys.test_irq(0);
+        sys.test_cpu_irq(self, 0);
     }
 
     /// Instruction width of the current state.

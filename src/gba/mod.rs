@@ -7,11 +7,16 @@
 //! bound. Device callbacks see their lateness so they can keep their periods
 //! absolute.
 
+pub mod affine;
+pub mod audio;
 pub mod bios;
 pub mod bus;
 pub mod dma;
+pub mod fifo;
 pub mod io;
+pub mod save;
 pub mod timers;
+pub mod unpack;
 pub mod video;
 
 pub use bus::Block;
@@ -33,8 +38,6 @@ pub const FRAME_RATE: f64 = ((1u64 << 24) as f32 / CYCLES_PER_FRAME as f32) as f
 pub const IRQ_DELAY: i64 = 7;
 /// Cartridge entry point.
 pub const BASE_CART: u32 = 0x0800_0000;
-/// Firmware audio sampling rate.
-pub const SAMPLE_RATE: u32 = 32_768;
 /// KEYINPUT bits, in register order.
 pub const KEY_A: u16 = 1 << 0;
 /// B button (KEYINPUT bit).
@@ -55,10 +58,6 @@ pub const KEY_DOWN: u16 = 1 << 7;
 pub const KEY_R: u16 = 1 << 8;
 /// Left shoulder button (KEYINPUT bit).
 pub const KEY_L: u16 = 1 << 9;
-/// Audio samples offered per frame: the frame period at the sample rate,
-/// rounded. The reference's per-step counts vary; matching them awaits the
-/// sound model.
-pub const SAMPLES_PER_FRAME: usize = 549;
 const IO_SIZE: usize = 0x400;
 
 /// Devices and memory the CPU talks to.
@@ -73,6 +72,8 @@ pub struct System {
     pub video: video::Video,
     /// Timers 0-3.
     pub timers: timers::Timers,
+    /// Mixer output queue.
+    pub audio: audio::Audio,
     /// DMA channels 0-3.
     pub dma: dma::Dma,
     /// Open-bus value: the word prefetched at the last event service.
@@ -112,6 +113,7 @@ impl System {
             regs: [0; IO_SIZE / 2],
             video: video::Video::new(),
             timers: timers::Timers::default(),
+            audio: audio::Audio::default(),
             dma: dma::Dma::default(),
             bus: 0,
             bios_prefetch: 0,
@@ -135,6 +137,7 @@ impl System {
         self.set_reg(io::DISPCNT, 0x0080);
         self.set_reg(io::KEYINPUT, 0x3FF);
         self.set_reg(io::SOUNDBIAS, 0x0200);
+        self.set_reg(io::RCNT, io::RCNT_INITIAL);
         for reg in [io::BG2PA, io::BG2PD, io::BG3PA, io::BG3PD] {
             self.set_reg(reg, 0x0100);
         }
@@ -142,6 +145,9 @@ impl System {
         self.set_reg(io::VCOUNT, self.video.vcount);
         self.timeline
             .schedule(Event::Video, video::SKIP_BIOS_DELAY, 0);
+        self.timeline.schedule(Event::Audio, 0, 0);
+        self.timeline
+            .schedule(Event::Sequencer, audio::SEQUENCER_INTERVAL, 0);
         self.set_reg(io::POSTFLG, 1);
     }
 
@@ -155,10 +161,14 @@ impl System {
         self.regs[(address as usize & (IO_SIZE - 1)) >> 1] = value;
     }
 
-    /// CNT_H write: returns the stored control word.
-    pub fn dma_write_control(&mut self, channel: usize, control: u16) -> u16 {
+    /// CNT_H write: returns the stored control word. Arming a channel ends
+    /// the CPU's run at its first element.
+    pub fn dma_write_control(&mut self, channel: usize, control: u16, cpu: &mut Cpu) -> u16 {
         let mut dma = self.dma;
-        let stored = dma.write_control(channel, control, self);
+        let stored = dma.write_control(channel, control, self, cpu.cycles);
+        if let Some(first) = dma.first_element(self) {
+            cpu.next_event = cpu.next_event.min(first);
+        }
         self.dma = dma;
         stored
     }
@@ -172,6 +182,15 @@ impl System {
 
     /// Fire timer `timer`'s overflow event.
     pub fn timer_tick(&mut self, timer: usize, late: i64) {
+        if timer < 2 {
+            let callback = self.timeline.now() + self.timeline.until(Event::Audio, 0).unwrap_or(0);
+            let phase = callback % audio::SAMPLE_INTERVAL;
+            self.audio.before_timer(
+                self.timeline.now() - phase,
+                self.reg(io::SOUNDBIAS),
+                self.reg(io::SOUNDCNT_HI),
+            );
+        }
         let mut timers = self.timers;
         timers.tick(timer, self, late);
         self.timers = timers;
@@ -213,6 +232,14 @@ impl System {
         bios::swi(cpu, self, immediate);
     }
 
+    /// An instruction can unmask an interrupt between event callbacks.
+    pub(crate) fn test_cpu_irq(&mut self, cpu: &mut Cpu, late: i64) {
+        self.test_irq(late - cpu.cycles);
+        if let Some(when) = self.timeline.until(Event::Irq, 0) {
+            cpu.next_event = cpu.next_event.min(when);
+        }
+    }
+
     /// Arm the IRQ event when IE and IF overlap. The delay is measured from
     /// the last event service and shortens by the requesting event's lateness.
     pub fn test_irq(&mut self, late: i64) {
@@ -247,7 +274,10 @@ impl Gba {
     pub fn reset(&mut self) {
         let rom = std::mem::take(&mut self.sys.mem.rom);
         self.cpu = Cpu::new();
+        let mut save = std::mem::take(&mut self.sys.mem.save);
+        save.reset();
         self.sys = System::new(rom);
+        self.sys.mem.save = save;
         let entry = if self.sys.mem.rom_len() >= 0xC4 {
             BASE_CART
         } else {
@@ -255,7 +285,9 @@ impl Gba {
         };
         self.cpu.r[arm::LR] = entry;
         self.cpu.jump(&mut self.sys, entry);
-        self.cpu.cycles = 0;
+        // The no-BIOS handoff precedes the first instruction, but the
+        // free-running DAC already counts these startup cycles.
+        self.cpu.cycles = 28;
         self.cpu.next_event = 0;
     }
 
@@ -335,7 +367,31 @@ impl Gba {
             Event::Timer1 => self.sys.timer_tick(1, late),
             Event::Timer2 => self.sys.timer_tick(2, late),
             Event::Timer3 => self.sys.timer_tick(3, late),
-            Event::Audio => {}
+            Event::Sequencer => {
+                self.sys.audio.sequencer(
+                    self.sys.sys_time(&self.cpu),
+                    self.sys.reg(io::SOUNDBIAS),
+                    self.sys.reg(io::SOUNDCNT_HI),
+                );
+                self.sys.timeline.schedule(
+                    Event::Sequencer,
+                    audio::SEQUENCER_INTERVAL - late,
+                    self.cpu.cycles,
+                );
+            }
+            Event::Audio => {
+                let deadline = self.sys.timeline.now() - late;
+                self.sys.audio.sample(
+                    deadline - deadline % audio::SAMPLE_INTERVAL,
+                    self.sys.reg(io::SOUNDBIAS),
+                    self.sys.reg(io::SOUNDCNT_HI),
+                );
+                self.sys.timeline.schedule(
+                    Event::Audio,
+                    audio::SAMPLE_INTERVAL - late,
+                    self.cpu.cycles,
+                );
+            }
         }
     }
 
@@ -347,5 +403,61 @@ impl Gba {
         if pending && enabled {
             self.cpu.raise_irq(&mut self.sys);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bios_byte_stores_can_mask_interrupts_and_halt() {
+        let mut gba = Gba::new(vec![0; 512]);
+        gba.cpu.jump(&mut gba.sys, 0x1f0);
+        gba.sys.set_reg(io::IME, 1);
+        gba.sys.write8(&mut gba.cpu, 0x0400_0208, 0);
+        assert_eq!(gba.sys.reg(io::IME), 0);
+        gba.sys.write8(&mut gba.cpu, 0x0400_0301, 0);
+        assert!(gba.cpu.halted);
+    }
+
+    #[test]
+    fn enabling_a_pending_irq_uses_the_writing_instruction_time() {
+        let mut gba = Gba::new(vec![0; 512]);
+        gba.sys.set_reg(io::IF, 1);
+        gba.cpu.cycles = 100;
+        gba.cpu.next_event = 500;
+        io::write(&mut gba.sys, &mut gba.cpu, io::IE, 1);
+        assert_eq!(gba.sys.timeline.until(Event::Irq, 100), Some(6));
+        assert_eq!(gba.cpu.next_event, 106);
+    }
+
+    #[test]
+    fn sequencer_closes_dac_slots_before_a_delayed_audio_callback() {
+        let mut gba = Gba::new(vec![0; 512]);
+        gba.cpu.cycles = 0;
+        gba.sys.timeline.deschedule(Event::Video);
+        gba.fire_due();
+        gba.sys.timeline.schedule(Event::Audio, 32774, 0);
+        gba.sys.timeline.advance(32768);
+        gba.fire_due();
+        assert_eq!(gba.sys.audio.available(), 64);
+    }
+
+    #[test]
+    fn irq_refill_delays_the_next_audio_callback() {
+        let mut gba = Gba::new(vec![0; 512]);
+        gba.sys.set_reg(io::IE, 1);
+        gba.sys.set_reg(io::IF, 1);
+        gba.sys.set_reg(io::IME, 1);
+        gba.cpu.cpsr &= !arm::PSR_I;
+        gba.cpu.cycles = 0;
+        gba.sys.timeline.schedule(Event::Irq, 1023, 0);
+        gba.sys.timeline.schedule(Event::Audio, 1024, 0);
+        gba.sys.timeline.deschedule(Event::Video);
+        gba.sys.timeline.advance(1025);
+        gba.fire_due();
+        assert_eq!(gba.cpu.cycles, 2);
+        assert_eq!(gba.sys.timeline.until(Event::Audio, 0), Some(1025));
     }
 }

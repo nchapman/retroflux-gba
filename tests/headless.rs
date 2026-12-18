@@ -61,3 +61,26 @@ fn declared_av_info_matches_the_reference() {
 fn short_content_is_rejected() {
     assert!(TestHost::<Core>::load(Content::Bytes(&[0])).is_err());
 }
+
+/// Per-step stereo sample counts the reference core delivered for its first
+/// sixty steps (measured with `tools/capture.py` on a silent probe).
+const REFERENCE_SAMPLE_COUNTS: [u64; 60] = [
+    80, 545, 545, 545, 545, 545, 545, 545, 546, 546, 546, 546, 546, 547, 547, 547, 547, 548, 548,
+    548, 548, 549, 549, 549, 549, 550, 550, 550, 550, 551, 551, 551, 551, 551, 551, 551, 552, 552,
+    552, 552, 552, 552, 552, 550, 548, 548, 548, 548, 552, 548, 548, 548, 548, 548, 548, 552, 548,
+    548, 548, 548,
+];
+
+#[test]
+fn audio_counts_follow_the_reference_drain() {
+    let mut host = TestHost::<Core>::load(Content::None).unwrap();
+    let mut delivered = 0;
+    let mut counts = Vec::new();
+    for _ in 0..REFERENCE_SAMPLE_COUNTS.len() {
+        host.run_frames(1).unwrap();
+        let total = host.audio.samples().len() as u64;
+        counts.push(total - delivered);
+        delivered = total;
+    }
+    assert_eq!(counts, REFERENCE_SAMPLE_COUNTS);
+}

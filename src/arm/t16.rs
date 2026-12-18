@@ -101,22 +101,20 @@ fn shift_or_add_sub(cpu: &mut Cpu, opcode: u32, cycles: &mut i64, _sys: &mut Sys
 /// Format 2: ADD/SUB with a 3-bit register or immediate second operand.
 fn add_sub_3bit(cpu: &mut Cpu, opcode: u32) {
     let rd = (opcode & 7) as usize;
-    let rn = (opcode >> 3 & 7) as usize;
+    let rs = (opcode >> 3 & 7) as usize;
     let operand = if opcode & 0x400 != 0 {
-        cpu.r[(opcode >> 6 & 7) as usize]
-    } else {
         opcode >> 6 & 7
-    };
-    let (result, flags_sub) = if opcode & 0x200 != 0 {
-        (cpu.r[rn].wrapping_sub(operand), true)
     } else {
-        (cpu.r[rn].wrapping_add(operand), false)
+        cpu.r[(opcode >> 6 & 7) as usize]
     };
-    if flags_sub {
-        subtraction_flags(cpu, cpu.r[rn], operand, result);
+    let value = cpu.r[rs];
+    let result = if opcode & 0x200 != 0 {
+        subtraction_flags(cpu, value, operand, value.wrapping_sub(operand));
+        value.wrapping_sub(operand)
     } else {
-        addition_flags(cpu, cpu.r[rn], operand, result);
-    }
+        addition_flags(cpu, value, operand, value.wrapping_add(operand));
+        value.wrapping_add(operand)
+    };
     cpu.r[rd] = result;
 }
 
@@ -364,14 +362,15 @@ fn misc(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
         0x2C8 | 0x2C9 | 0x2CA | 0x2CB | 0x2E8 | 0x2E9 | 0x2EB => {
             extend_reverse(cpu, opcode, opcode >> 6)
         }
-        0x2D0 | 0x2D4 => push_pop(
+        // Bit 2 of the selector is the R flag; bits 1-0 are list bits 7-6.
+        0x2D0..=0x2D7 => push_pop(
             cpu,
             sys,
             (opcode & 0xFF) as u16 | if opcode & 0x0100 != 0 { 1 << LR } else { 0 },
             Block::PUSH,
             cycles,
         ),
-        0x2F0 | 0x2F4 => push_pop(
+        0x2F0..=0x2F7 => push_pop(
             cpu,
             sys,
             (opcode & 0xFF) as u16 | if opcode & 0x0100 != 0 { 1 << PC } else { 0 },

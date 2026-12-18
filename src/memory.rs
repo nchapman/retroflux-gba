@@ -88,7 +88,7 @@ pub struct Memory {
     pub rom: Vec<u8>,
     /// Mirrors wrap within this many bytes (a power of two at least 4 KiB... ROM sized).
     pub rom_mask: u32,
-    pub save: Vec<u8>,
+    pub save: crate::gba::save::Save,
     pub wait: WaitStates,
     /// Game Pak prefetch buffer enabled by WAITCNT bit 14.
     pub prefetch: bool,
@@ -121,8 +121,7 @@ impl Memory {
             oam: vec![0; OAM_SIZE],
             rom,
             rom_mask,
-            // Cartridge SRAM starts zeroed, as the reference's does.
-            save: vec![0; SRAM_SIZE],
+            save: Default::default(),
             wait: WaitStates::new(),
             prefetch: false,
         }
@@ -145,43 +144,59 @@ impl Memory {
     }
 }
 
-/// Little-endian readers over byte slices. Unaligned reads within the slice are
-/// allowed; callers mask addresses to the region size first.
+// The bus handles region-specific mirrors. Physical storage isn't always
+// a power of two (VRAM is 96 KiB), so don't re-mask in-range offsets.
+fn read_bytes<const N: usize>(mem: &[u8], address: u32) -> [u8; N] {
+    let at = address as usize;
+    if let Some(bytes) = mem.get(at..).and_then(|tail| tail.first_chunk()) {
+        return *bytes;
+    }
+    std::array::from_fn(|i| mem[at.wrapping_add(i) % mem.len()])
+}
+
+fn write_bytes(mem: &mut [u8], address: u32, bytes: &[u8]) {
+    let at = address as usize;
+    if let Some(dst) = mem
+        .get_mut(at..)
+        .and_then(|tail| tail.get_mut(..bytes.len()))
+    {
+        dst.copy_from_slice(bytes);
+        return;
+    }
+    for (i, &byte) in bytes.iter().enumerate() {
+        mem[at.wrapping_add(i) % mem.len()] = byte;
+    }
+}
+
 pub fn read_u16(mem: &[u8], address: u32) -> u16 {
-    let index = (address as usize) & (mem.len() - 1);
-    u16::from_le_bytes([mem[index], mem[(index + 1) & (mem.len() - 1)]])
+    u16::from_le_bytes(read_bytes(mem, address))
 }
 
 pub fn read_u32(mem: &[u8], address: u32) -> u32 {
-    let index = (address as usize) & (mem.len() - 1);
-    let mask = mem.len() - 1;
-    u32::from_le_bytes([
-        mem[index],
-        mem[(index + 1) & mask],
-        mem[(index + 2) & mask],
-        mem[(index + 3) & mask],
-    ])
+    u32::from_le_bytes(read_bytes(mem, address))
 }
 
 pub fn write_u16(mem: &mut [u8], address: u32, value: u16) {
-    let index = (address as usize) & (mem.len() - 1);
-    let mask = mem.len() - 1;
-    let bytes = value.to_le_bytes();
-    mem[index] = bytes[0];
-    mem[(index + 1) & mask] = bytes[1];
+    write_bytes(mem, address, &value.to_le_bytes());
 }
 
 pub fn write_u32(mem: &mut [u8], address: u32, value: u32) {
-    let index = (address as usize) & (mem.len() - 1);
-    let mask = mem.len() - 1;
-    for (i, byte) in value.to_le_bytes().into_iter().enumerate() {
-        mem[(index + i) & mask] = byte;
-    }
+    write_bytes(mem, address, &value.to_le_bytes());
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vram_middle_bank_is_distinct_from_the_first_bank() {
+        let mut vram = vec![0; VRAM_SIZE];
+        write_u32(&mut vram, 0x7000, 0x1234_5678);
+        write_u16(&mut vram, 0xf000, 0xabcd);
+        assert_eq!(read_u32(&vram, 0x7000), 0x1234_5678);
+        assert_eq!(read_u16(&vram, 0xf000), 0xabcd);
+        assert_eq!(&vram[0xf000..0xf002], &[0xcd, 0xab]);
+    }
 
     #[test]
     fn reset_wait_states_match_documented_defaults() {

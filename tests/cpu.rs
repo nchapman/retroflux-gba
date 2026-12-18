@@ -45,6 +45,24 @@ fn step(gba: &mut Gba, count: usize) {
     }
 }
 
+#[test]
+fn arm_mul_stops_early_for_sign_extended_multipliers() {
+    let elapsed = |rs| {
+        let mut gba = rom(&words(&[0xE002_0190, 0xE022_3190])); // mul, mla
+        step(&mut gba, 1);
+        gba.cpu.r[1] = rs;
+        let start = gba.cpu.cycles;
+        step(&mut gba, 1);
+        let mul = gba.cpu.cycles - start;
+        step(&mut gba, 1);
+        (mul, gba.cpu.cycles - start - mul)
+    };
+    let (mul, mla) = elapsed(1);
+    assert_eq!(elapsed(u32::MAX), (mul, mla));
+    assert_eq!(mla, mul + 1);
+    assert_eq!(elapsed(0x0100_0000), (mul + 3, mla + 3));
+}
+
 fn flags(gba: &Gba) -> u32 {
     gba.cpu.cpsr & (FLAG_N | FLAG_Z | FLAG_C | FLAG_V)
 }
@@ -90,6 +108,39 @@ fn thumb_push_pop_and_stack_adjustments() {
     let r = &gba.cpu.r;
     assert_eq!((r[2], r[3]), (0x11, 0x22));
     assert_eq!(r[13], 0x0300_0008);
+}
+
+#[test]
+fn thumb_push_and_pop_cover_every_listed_register() {
+    // mov sp, #0x03000000 (ARM); movs r0-r7 = 0x10..0x80; push {r0-r3, lr};
+    // push {r4-r7, lr}; push {r5-r7}; movs r0-r7 = 0; pop {r5-r7}; pop {r4-r7};
+    // add sp, #4; pop {r0-r3}; add sp, #4
+    let set: Vec<u16> = (0..8)
+        .map(|i| 0x2000 | (i as u16) << 8 | (0x10 * (i as u16 + 1)))
+        .collect();
+    let clear: Vec<u16> = (0..8).map(|i| 0x2000 | (i as u16) << 8).collect();
+    let mut code = set;
+    code.extend_from_slice(&[0xB50F, 0xB5F0, 0xB4E0]);
+    code.extend_from_slice(&clear);
+    code.extend_from_slice(&[0xBCE0, 0xBCF0, 0xB001, 0xBC0F, 0xB001]);
+    let mut gba = thumb_rom(&[0xE3A0_D403], &code);
+    step(&mut gba, 4 + code.len());
+    let r = &gba.cpu.r;
+    for (i, &value) in r[..8].iter().enumerate() {
+        assert_eq!(value, 0x10 * (i as u32 + 1), "r{i}");
+    }
+    assert_eq!(r[13], 0x0300_0000);
+}
+
+#[test]
+fn thumb_three_bit_add_and_subtract_use_the_right_operands() {
+    // movs r0, #0x30; movs r2, #5; adds r1, r0, #7; subs r3, r1, r2;
+    // subs r4, r2, #6 (borrow)
+    let mut gba = thumb_rom(&[], &[0x2030, 0x2205, 0x1DC1, 0x1A8B, 0x1F94]);
+    step(&mut gba, 8);
+    let r = &gba.cpu.r;
+    assert_eq!((r[1], r[3], r[4]), (0x37, 0x32, 0xFFFF_FFFF));
+    assert_eq!(flags(&gba), FLAG_N);
 }
 
 #[test]
@@ -229,7 +280,7 @@ fn thumb_undefined_opcodes_trap() {
 }
 
 #[test]
-fn io_register_bytes_are_dropped_but_halfwords_land() {
+fn byte_and_halfword_stores_both_reach_interrupt_control() {
     // mov r1, #0x04000000; mov r0, #1; mov r2, #0x208; strb r0, [r1, r2];
     // strh r0, [r1, r2]
     let mut gba = rom(&words(&[
@@ -240,9 +291,10 @@ fn io_register_bytes_are_dropped_but_halfwords_land() {
         0xE181_00B2,
     ]));
     step(&mut gba, 5);
-    assert_eq!(gba.sys.reg(io::IME), 0);
-    step(&mut gba, 1);
     assert_eq!(gba.sys.reg(io::IME), 1);
+    gba.cpu.r[0] = 0;
+    step(&mut gba, 1);
+    assert_eq!(gba.sys.reg(io::IME), 0);
 }
 
 #[test]

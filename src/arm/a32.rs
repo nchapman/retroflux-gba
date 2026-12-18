@@ -274,9 +274,11 @@ fn multiply(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
     let rm = (opcode & 0xF) as usize;
     let rn = (opcode >> 12 & 0xF) as usize;
     if rd != PC {
-        *cycles += multiply_stall(sys, cpu, multiply_wait(cpu.r[rs], false));
+        let accumulate = opcode & 0x0020_0000 != 0;
+        let wait = multiply_wait(cpu.r[rs], true) + i64::from(accumulate);
+        *cycles += multiply_stall(sys, cpu, wait);
         let product = cpu.r[rm].wrapping_mul(cpu.r[rs]);
-        let result = if opcode & 0x0020_0000 != 0 {
+        let result = if accumulate {
             product.wrapping_add(cpu.r[rn])
         } else {
             product

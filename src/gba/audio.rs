@@ -1,0 +1,255 @@
+//! Direct Sound DAC, band-limited stereo output and frontend queue.
+//! Timer overflows change the held FIFO values between DAC sample points.
+//! The frontend sees completed four-sample blocks, not partial mixer events.
+
+use super::{CYCLES_PER_FRAME, fifo::Fifo};
+use blip_buf::BlipBuf;
+mod noise;
+mod pulse;
+mod wave;
+
+pub(super) const SEQUENCER_INTERVAL: i64 = CPU_HZ / 512;
+
+/// CPU clock rate in hertz.
+pub const CPU_HZ: i64 = 16_777_216;
+/// Output rate in hertz.
+pub const SAMPLE_RATE: u32 = 32_768;
+/// CPU cycles between sampling events.
+pub const SAMPLE_INTERVAL: i64 = CPU_HZ / 0x4000;
+/// Clock units a sampling event advances; every 0x800 units the mixer
+/// completes a block of four samples.
+const BLOCK_CLOCK: u32 = 0x800;
+const BLOCK_SAMPLES: u32 = 4;
+/// Samples the mixer holds for a frontend that stops draining.
+const CAPACITY: u32 = 2 * NOMINAL_SAMPLES;
+
+/// Samples one frame holds at the output rate, as the reference frontend
+/// rounds it when it sizes its buffer.
+pub const NOMINAL_SAMPLES: u32 =
+    (SAMPLE_RATE as f32 * CYCLES_PER_FRAME as f32 / CPU_HZ as f32) as u32;
+
+/// Stereo DAC with separate held input, filter history and queued samples.
+pub struct Audio {
+    /// Timer-clocked Direct Sound channels.
+    pub fifo: Fifo,
+    pulses: [pulse::Pulse; 2],
+    wave: wave::Wave,
+    noise: noise::Noise,
+    routing: u16,
+    sequencer_step: Option<u8>,
+    channels: [BlipBuf; 2],
+    previous: [i32; 2],
+    clock: u32,
+    next_dac: i64,
+    error: Option<&'static str>,
+}
+
+impl Default for Audio {
+    fn default() -> Self {
+        let mut channels = std::array::from_fn(|_| BlipBuf::new(CAPACITY + BLOCK_SAMPLES));
+        let mut error = None;
+        for filter in &mut channels {
+            if let Err(reason) = filter.set_rates(CPU_HZ as f64, f64::from(SAMPLE_RATE)) {
+                error = Some(reason);
+            }
+            filter.clear();
+        }
+        Self {
+            fifo: Fifo::default(),
+            pulses: Default::default(),
+            wave: wave::Wave::default(),
+            noise: noise::Noise::default(),
+            routing: 0,
+            sequencer_step: None,
+            channels,
+            previous: [0; 2],
+            clock: 0,
+            next_dac: 0,
+            error,
+        }
+    }
+}
+
+impl Audio {
+    pub(super) fn write_psg(&mut self, time: i64, address: u32, value: u8) {
+        if matches!(address, 0x70..=0x75 | 0x84 | 0x90..=0x9f) {
+            self.wave.write(time, address, value);
+        }
+        if matches!(address, 0x78..=0x7d | 0x84) {
+            self.noise.write(time, address, value);
+        }
+        if matches!(address, 0x80 | 0x81) {
+            self.noise.level(time);
+            self.wave.level(time);
+            for pulse in &mut self.pulses {
+                pulse.level(time);
+            }
+        }
+        match address {
+            0x60 | 0x62..=0x65 => self.pulses[0].write(time, address.wrapping_sub(0x62), value),
+            0x68..=0x69 => self.pulses[1].write(time, address - 0x68, value),
+            0x6c..=0x6d => self.pulses[1].write(time, address - 0x6a, value),
+            0x80 => self.routing = self.routing & 0xff00 | u16::from(value),
+            0x81 => self.routing = self.routing & 0xff | u16::from(value) << 8,
+            0x84 if value & 0x80 == 0 => {
+                self.routing = 0;
+                self.sequencer_step = None;
+                self.pulses = Default::default();
+            }
+            0x84 if self.sequencer_step.is_none() => self.sequencer_step = Some(0),
+            _ => {}
+        }
+    }
+
+    pub(super) fn sequencer(&mut self, time: i64, bias: u16, control: u16) {
+        self.before_timer(time, bias, control);
+        if let Some(step) = &mut self.sequencer_step {
+            *step = (*step + 1) & 7;
+            self.wave.level(time);
+            for pulse in &mut self.pulses {
+                pulse.level(time);
+                if *step == 0 {
+                    pulse.clock_envelope();
+                }
+            }
+        }
+    }
+
+    pub(super) fn wave_word(&mut self, time: i64, address: u32) -> u16 {
+        self.wave.level(time);
+        u16::from_le_bytes([self.wave.read(address), self.wave.read(address + 1)])
+    }
+
+    fn psg(&mut self, control: u16) -> [i32; 2] {
+        let [a, b] = self.pulses.each_mut().map(|p| p.level(self.next_dac));
+        let levels = [
+            a,
+            b,
+            self.wave.level(self.next_dac),
+            self.noise.level(self.next_dac),
+        ];
+        [4, 0].map(|side| {
+            let gain = i32::from((self.routing >> side) & 7) + 1;
+            let mask = self.routing >> (8 + side);
+            let mut sum = 0;
+            for (i, level) in levels.iter().enumerate() {
+                if mask & (1 << i) != 0 {
+                    sum += level;
+                }
+            }
+            (sum * gain * 8) >> (4 - (control & 3))
+        })
+    }
+
+    /// Commit DAC slots strictly before a timer changes its held sample.
+    pub(super) fn before_timer(&mut self, time: i64, bias: u16, control: u16) {
+        let period = 512 >> (bias >> 14);
+        self.advance(time - period + 1, bias, control);
+    }
+
+    /// Publish the completed mixer interval, including the startup interval.
+    pub(super) fn sample(&mut self, time: i64, bias: u16, control: u16) {
+        if time == 0 {
+            self.next_dac = -SAMPLE_INTERVAL;
+        }
+        self.advance(time, bias, control);
+    }
+
+    fn advance(&mut self, time: i64, bias: u16, control: u16) {
+        let period = 512 >> (bias >> 14);
+        let (left, right) = self.fifo.levels(control);
+        while self.next_dac < time {
+            let [pl, pr] = self.psg(control);
+            self.next_dac += i64::from(period);
+            if self.available() >= CAPACITY || self.error.is_some() {
+                continue;
+            }
+            let center = i32::from(bias & 0x3ff);
+            let dac = [left + pl, right + pr].map(|s| ((s + center).clamp(0, 1023) - center) * 48);
+            if let Err(reason) = self.push(dac, period) {
+                self.error = Some(reason);
+            }
+        }
+    }
+
+    fn push(&mut self, levels: [i32; 2], period: u32) -> Result<(), &'static str> {
+        for (i, level) in levels.into_iter().enumerate() {
+            let change = level - self.previous[i];
+            if change != 0 {
+                self.channels[i].add_delta(self.clock, change)?;
+                self.previous[i] = level;
+            }
+        }
+        self.clock += period;
+        if self.clock >= BLOCK_CLOCK {
+            for channel in &mut self.channels {
+                channel.end_frame(BLOCK_CLOCK)?;
+            }
+            self.clock -= BLOCK_CLOCK;
+        }
+        Ok(())
+    }
+
+    /// Stereo output pairs available to the frontend.
+    pub fn available(&self) -> u32 {
+        self.channels[0].samples_avail()
+    }
+
+    /// Drain at most the requested number of pairs, retaining filter history.
+    ///
+    /// # Errors
+    /// Returns a filtering error if a channel overran or lost synchronization.
+    pub fn take(&mut self, count: usize) -> Result<Vec<[i16; 2]>, &'static str> {
+        if let Some(reason) = self.error {
+            return Err(reason);
+        }
+        let count = count.min(self.available() as usize);
+        let mut samples = vec![[0; 2]; count];
+        let mut mono = vec![0; count];
+        for (index, channel) in self.channels.iter_mut().enumerate() {
+            if channel.read_samples(&mut mono, false) != count {
+                return Err("unbalanced stereo output");
+            }
+            for (sample, &value) in samples.iter_mut().zip(&mono) {
+                sample[index] = value;
+            }
+        }
+        Ok(samples)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queue_grows_in_blocks_of_four_per_two_events() {
+        let mut audio = Audio::default();
+        audio.sample(0, 512, 0);
+        assert_eq!(audio.available(), 0);
+        audio.sample(1024, 512, 0);
+        assert_eq!(audio.available(), 4);
+        for i in 2..41 {
+            audio.sample(i * SAMPLE_INTERVAL, 512, 0);
+        }
+        assert_eq!(audio.available(), 80);
+        assert_eq!(audio.take(545).unwrap().len(), 80);
+        assert_eq!(audio.take(1).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn queue_stops_at_capacity_and_tracks_resolution() {
+        let mut audio = Audio::default();
+        for i in 0..1000 {
+            audio.sample(i * SAMPLE_INTERVAL, 512, 0);
+        }
+        assert_eq!(audio.available(), CAPACITY);
+        let mut finer = Audio::default();
+        finer.sample(0, 0x8200, 0);
+        assert_eq!(finer.available(), 0);
+        finer.sample(1024, 0x8200, 0);
+        assert_eq!(finer.available(), 4);
+        assert_eq!(NOMINAL_SAMPLES, 548);
+        assert_eq!(SAMPLE_INTERVAL, 1024);
+    }
+}

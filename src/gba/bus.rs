@@ -105,7 +105,7 @@ pub fn multiply_stall(sys: &mut System, cpu: &Cpu, wait: i64) -> i64 {
 
 /// Prefetch stall for an access of `wait` cycles below the cartridge.
 fn prefetch_stall(sys: &mut System, cpu: &Cpu, wait: i64) -> i64 {
-    if cpu.active_region >= 8 || cpu.active_region == REGION_INVALID || !sys.mem.prefetch {
+    if !(8..=13).contains(&cpu.active_region) || !sys.mem.prefetch {
         return wait;
     }
     let region = cpu.active_region as usize;
@@ -117,7 +117,7 @@ fn prefetch_stall(sys: &mut System, cpu: &Cpu, wait: i64) -> i64 {
         max_loads -= previous_loads;
     }
     let s = i64::from(sys.mem.wait.seq16[region]);
-    let nonseq_to_seq = i64::from(sys.mem.wait.nonseq16[region] - sys.mem.wait.seq16[region]) + 1;
+    let nonseq_to_seq = i64::from(sys.mem.wait.nonseq16[region]) - s + 1;
     let mut stall = s + 1;
     let mut loads = 1;
     while stall < wait && loads < max_loads {
@@ -142,6 +142,55 @@ fn vram_stall(sys: &System, wait: i64) -> i64 {
         .until(crate::timeline::Event::Video, 0)
         .unwrap_or(0);
     (until - wait).max(0)
+}
+
+/// A firmware service's view of the bus: every access adds its wait to a
+/// running budget.
+pub(crate) struct ServiceBus<'a> {
+    cpu: &'a mut Cpu,
+    sys: &'a mut System,
+    /// Bus waits charged so far.
+    pub(crate) cycles: i64,
+}
+
+impl<'a> ServiceBus<'a> {
+    pub(crate) fn new(cpu: &'a mut Cpu, sys: &'a mut System) -> Self {
+        Self {
+            cpu,
+            sys,
+            cycles: 0,
+        }
+    }
+
+    pub(crate) fn load32(&mut self, address: u32) -> u32 {
+        let (value, wait) = self.sys.service_load32(self.cpu, address);
+        self.cycles += wait;
+        value
+    }
+
+    pub(crate) fn load16(&mut self, address: u32) -> u16 {
+        let (value, wait) = self.sys.service_load16(self.cpu, address);
+        self.cycles += wait;
+        value as u16
+    }
+
+    pub(crate) fn load8(&mut self, address: u32) -> u8 {
+        let (value, wait) = self.sys.service_load8(self.cpu, address);
+        self.cycles += wait;
+        value as u8
+    }
+
+    pub(crate) fn store32(&mut self, address: u32, value: u32) {
+        self.cycles += self.sys.service_store32(self.cpu, address, value);
+    }
+
+    pub(crate) fn store16(&mut self, address: u32, value: u16) {
+        self.cycles += self.sys.service_store16(self.cpu, address, value);
+    }
+
+    pub(crate) fn store8(&mut self, address: u32, value: u8) {
+        self.cycles += self.sys.service_store8(self.cpu, address, value);
+    }
 }
 
 impl System {
@@ -205,7 +254,7 @@ impl System {
                 let value = cpu.r[reg] + if reg == 15 { 4 } else { 0 };
                 self.write32(cpu, address, value);
             }
-            wait += self.element_wait(address, mode.load);
+            wait = self.element_wait(address, mode.load, wait);
             address = address.wrapping_add(4);
         }
         if mode.load {
@@ -224,26 +273,29 @@ impl System {
         address | misalign
     }
 
-    /// Cycles a single block element costs in its region (the oracle's
-    /// sequential model, plus the VRAM display stall).
-    fn element_wait(&mut self, address: u32, load: bool) -> i64 {
+    /// Cycles after one more block element at `address`: every word costs a
+    /// cycle on top of its region's sequential wait (SRAM bytes are written
+    /// one at a time; a byte read replaces the running total), and the VRAM
+    /// display stall is measured against the cycles charged so far.
+    fn element_wait(&mut self, address: u32, load: bool, wait: i64) -> i64 {
         let region = (address >> 24) as usize;
-        let wait = self.mem.wait;
+        let waits = self.mem.wait;
         match region {
-            2 => i64::from(wait.seq32[2]),
-            5 => i64::from(wait.seq32[5]),
+            2 | 8..=13 => wait + 1 + i64::from(waits.seq32[region]),
+            5 => wait + 1 + i64::from(waits.seq32[5]),
             6 => {
-                let mut extra = 1;
                 let dispcnt = self.reg(io::DISPCNT);
                 let limit = if dispcnt & 7 >= 3 { 0x1_4000 } else { 0x1_0000 };
+                let base = wait + 2;
                 if self.video.should_stall && address & 0x1_FFFF < limit {
-                    extra += vram_stall(self, extra);
+                    base + vram_stall(self, base)
+                } else {
+                    base
                 }
-                extra
             }
-            8..=13 => i64::from(wait.seq32[region]),
-            14..=15 if load => i64::from(wait.nonseq16[region]),
-            _ => 0,
+            14..=15 if load => i64::from(waits.nonseq16[region]) + 1,
+            14..=15 => wait + 5,
+            _ => wait + 1,
         }
     }
 
@@ -411,6 +463,39 @@ impl System {
     pub fn store8(&mut self, cpu: &mut Cpu, address: u32, value: u8, cycles: &mut i64) {
         let wait = self.write8(cpu, address, value);
         self.finish_store(cpu, address, wait, cycles);
+    }
+
+    /// Firmware-service read: the value and the region's wait alone, without
+    /// the pipeline's fill cycles (a service accounts for those itself).
+    pub(crate) fn service_load32(&mut self, cpu: &Cpu, address: u32) -> (u32, i64) {
+        let (value, wait) = self.access32(cpu, address);
+        (value.rotate_right((address & 3) * 8), wait)
+    }
+
+    /// Firmware-service halfword read; see [`Self::service_load32`].
+    pub(crate) fn service_load16(&mut self, cpu: &Cpu, address: u32) -> (u32, i64) {
+        let (value, wait) = self.access16(cpu, address);
+        (value >> ((address & 1) * 8), wait)
+    }
+
+    /// Firmware-service byte read; see [`Self::service_load32`].
+    pub(crate) fn service_load8(&mut self, cpu: &Cpu, address: u32) -> (u32, i64) {
+        self.access8(cpu, address)
+    }
+
+    /// Firmware-service word write returning the region's wait alone.
+    pub(crate) fn service_store32(&mut self, cpu: &mut Cpu, address: u32, value: u32) -> i64 {
+        self.write32(cpu, address, value)
+    }
+
+    /// Firmware-service halfword write; see [`Self::service_store32`].
+    pub(crate) fn service_store16(&mut self, cpu: &mut Cpu, address: u32, value: u16) -> i64 {
+        self.write16(cpu, address, value)
+    }
+
+    /// Firmware-service byte write; see [`Self::service_store32`].
+    pub(crate) fn service_store8(&mut self, cpu: &mut Cpu, address: u32, value: u8) -> i64 {
+        self.write8(cpu, address, value)
     }
 
     /// Non-sequential wait of a region for a 32-bit access (LDM/STM model).
@@ -639,7 +724,7 @@ impl System {
                 (self.read_cart(address, 1), i64::from(wait.nonseq16[region]))
             }
             14..=15 => (
-                u32::from(self.mem.save[(address & (SRAM_SIZE - 1)) as usize]),
+                u32::from(self.mem.save.read(address, self.sys_time(cpu))),
                 i64::from(wait.nonseq16[address as usize >> 24]),
             ),
             _ => (io::load_bad(self, cpu) >> ((address & 3) * 8) & 0xFF, 0),
@@ -684,7 +769,7 @@ impl System {
                 for i in 0..4 {
                     let byte = (value >> (i * 8)) as u8;
                     let at = (address & !3) + i;
-                    self.mem.save[(at & (SRAM_SIZE - 1)) as usize] = byte;
+                    self.mem.save.write(at, byte, self.sys_time(cpu));
                 }
                 i64::from(wait.nonseq16[address as usize >> 24])
             }
@@ -758,7 +843,9 @@ impl System {
             }
             8..=13 => i64::from(wait.nonseq16[address as usize >> 24]),
             14..=15 => {
-                self.mem.save[(address & (SRAM_SIZE - 1)) as usize] = value as u8;
+                self.mem
+                    .save
+                    .write(address, value as u8, self.sys_time(cpu));
                 i64::from(wait.nonseq16[address as usize >> 24])
             }
             _ => 0,
@@ -777,7 +864,7 @@ impl System {
                 0
             }
             4 => {
-                io::write8(self, cpu, address, value);
+                io::write8(self, cpu, address - 0x0400_0000, value);
                 0
             }
             5 => {
@@ -804,7 +891,7 @@ impl System {
             }
             8..=13 => i64::from(self.mem.wait.nonseq16[address as usize >> 24]),
             14..=15 => {
-                self.mem.save[(address & (SRAM_SIZE - 1)) as usize] = value;
+                self.mem.save.write(address, value, self.sys_time(cpu));
                 i64::from(self.mem.wait.nonseq16[address as usize >> 24])
             }
             _ => 0,

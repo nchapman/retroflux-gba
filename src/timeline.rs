@@ -17,6 +17,8 @@ pub enum Event {
     Irq,
     /// Display pipeline: HBlank or HDraw start.
     Video,
+    /// PSG length and envelope sequencer tick.
+    Sequencer,
     /// Audio sampling tick.
     Audio,
     /// Timer 0 overflow.
@@ -31,7 +33,7 @@ pub enum Event {
     Dma,
 }
 
-const EVENT_COUNT: usize = 8;
+const EVENT_COUNT: usize = 9;
 
 impl Event {
     const ALL: [Event; EVENT_COUNT] = [
@@ -43,6 +45,7 @@ impl Event {
         Event::Timer2,
         Event::Timer3,
         Event::Dma,
+        Event::Sequencer,
     ];
 
     fn index(self) -> usize {
@@ -55,6 +58,7 @@ impl Event {
             Event::Timer2 => 5,
             Event::Timer3 => 6,
             Event::Dma => 7,
+            Event::Sequencer => 8,
         }
     }
 
@@ -63,6 +67,7 @@ impl Event {
         match self {
             Event::Irq => 0,
             Event::Video => 8,
+            Event::Sequencer => 0x10,
             Event::Audio => 0x18,
             Event::Timer0 => 0x20,
             Event::Timer1 => 0x21,

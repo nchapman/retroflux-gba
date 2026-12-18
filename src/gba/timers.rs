@@ -55,6 +55,7 @@ impl Timers {
         if flags & FLAG_IRQ != 0 {
             sys.raise_irq(1 << 3 << timer, late);
         }
+        super::fifo::overflow(sys, timer, late);
         self.chain(timer, sys, late);
     }
 
@@ -118,6 +119,9 @@ impl Timers {
             return;
         }
         sys.timeline.deschedule(event(timer));
+        if old & FLAG_ENABLE == 0 && flags & FLAG_ENABLE != 0 {
+            sys.set_reg(reg(timer), self.timer[timer].reload);
+        }
         if flags & FLAG_ENABLE != 0 && flags & FLAG_COUNT_UP == 0 {
             let tick_mask = (1i64 << PRESCALE_BITS[prescale as usize]) - 1;
             self.timer[timer].last_event = now & !tick_mask;

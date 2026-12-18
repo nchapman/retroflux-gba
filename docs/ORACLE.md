@@ -41,9 +41,34 @@ green and the high five are blue. Decode with
 initial buffer are `0xFFDF` (white). Mode 3 bitmap mode needs DISPCNT `0x0403`
 (mode 3 plus BG2 enable). An idle mode-0 display with no tiles is black.
 
-Audio arrives in batches: 80 samples on the first step, 545 on steps 2–8, 546
-on steps 9–10 and 32,448 through step 60 (measured on three games). That's a
-property of the wrapper's moving-average drain, not a per-frame constant.
+Audio arrives in batches: 80 samples on the first step, 545 on steps 2–8,
+546 on steps 9–10, climbing to 552 before settling around 548–552 (measured
+on three games, then for 60 steps on a silent probe). Read in `audio.c`,
+`libretro.c` and `blip_buf.c`, and reproduced exactly:
+
+- A sampling event fires every 1024 cycles from reset and queues
+  `2 << SOUNDBIAS` resolution bits (two at reset) samples. The queue counts
+  them as available in blocks of four, one block per 2048 clock units, and
+  stops at 1096 (twice a frame's nominal 548) if nothing drains. The first
+  step ends at master cycle 40,997 (40,969 cycles after cartridge entry):
+  41 events, 80 available. Skipping the firmware schedules HBlank at 117;
+  the first instruction starts at cycle 28, not at the DAC clock origin.
+- After each frame the frontend folds the queue depth into a 180-step moving
+  average (single precision, starting at 548), truncates it and releases that
+  many samples, never more than queued. With no audio thread configured the
+  mixer never waits for room.
+- A reset clears the queue and restarts the sampling clock but leaves the
+  frontend's average alone.
+
+The `direct`, `dacphase`, `square`, `wave`, `noise` and `envelope` probes
+compare three concatenated stereo PCM payloads, excluding capture headers.
+See [FIFO timing](FIFO.md). In `gba/audio.c` and `gb/audio.c`, the 512 Hz
+sequencer closes elapsed DAC slots even if the next audio callback has
+shifted. An IRQ vector refill can move that callback by two cycles when
+both events are serviced together. Routing writes synchronize all four
+PSG channels. Wave playback rotates nibbles and restarts its divider on a
+high frequency write; the noise DAC retains its value until the next shift.
+These observations are about the pin, not a claim of full PSG coverage.
 
 The declared AV info (measured with `tools/capture.py`): 240×160 with aspect
 ratio 1.5, 59.727500915527344 frames per second (the clock over the frame
@@ -112,14 +137,11 @@ Read (`gba.c` `_triggerIRQ`, `GBAHalt`, `GBATestIRQ`, `GBAProcessEvents`;
 - HALTCNT sets the halted flag and makes the next event the current time. While
   halted the CPU skips to each event; if IME or IE is clear it stops being
   polled until the next write.
-- **Byte stores to I/O are discarded.** `GBAIOWrite8` is called with the
-  address masked to 24 bits (region bits intact) and returns for anything
-  above `SIZE_IO`, so no 8-bit I/O write reaches a register (read; the
-  `intrwait` probe only matches with this in place). Games and the firmware
-  that use `strb` on HALTCNT or IME therefore have no effect: SWI Halt and
-  the firmware's `IntrWait` never halt, and `IntrWait` busy-polls the flag
-  word at 0x03007FF8 with IME untouched. Only halfword and word stores reach
-  the registers (a halfword store of POSTFLG/0x8000 halts from BIOS code).
+- `OFFSET_MASK` strips the region byte before `GBAIOWrite8`. The firmware's
+  byte stores to HALTCNT and IME take effect. A trace shows `IntrWait` idle
+  until the next interrupt, not polling continuously. For an IE/IF/IME
+  store, the IRQ check counts from instruction time with one cycle already
+  elapsed, rather than from the previous scheduler event.
 
 ## Firmware services
 
@@ -179,10 +201,39 @@ reach:
 - Coprocessor loads, stores and register transfers (bits 27-25 = 110, and
   111 with bit 24 clear) only log in the oracle: they execute as no-ops.
 - Thumb `0xDE00-0xDEFF` and `0xE800-0xEFFF` raise undefined; `0xDF00` is SWI.
+- ARM MUL and MLA use signed early termination on the multiplier, even
+  though only the low product word is written. MLA costs an extra cycle
+  (`isa-arm.c`, checked against instruction timestamps in IWRAM).
 - Exception entry (IRQ, SWI, undefined) charges the pipeline refill
   (`2 + nonseq + seq` waits) like any branch.
 - Shift carries: `LSL #n` carries bit 32-n of the input, `LSR #0` and
   `ASR #0` are 32-bit shifts, `ROR #0` is RRX.
+
+## Bus, firmware and display probes
+
+- `ldmstall` times ARM and Thumb block transfers with TM0. Each transferred
+  word adds an internal cycle in addition to region waits. VRAM stalls are
+  measured against the elapsed transfer, not a new budget for each word.
+  `prefetch` repeats IWRAM loads from ROM before and after enabling WAITCNT
+  bit 14. The overlap applies to code executing from the cartridge; the
+  nonsequential-to-sequential adjustment can be negative in WS2. Checked
+  against the timing paths in `memory.c`.
+- `biosdata` renders register returns and destination words for SWIs 0x0E–18.
+  Firmware data accesses accrue region waits, not the fetch and instruction
+  overhead of individual CPU loads and stores. This probe checks results,
+  not exact timing for every service.
+- `serial` reads disconnected normal and multiplayer control as 0x0004 and
+  0x200C. The multiplayer slots read back written data, not the pipeline.
+- `flash` sees ID bytes 32 1B (hex), erased bytes FF and a programmed byte
+  after returning to array mode. The second-bank ID 62 13 is from the
+  pinned `savedata.h`. `flashbusy` checks sector polling: the selected
+  sector reads 0x5F during programming (650 cycles) and erase (30,000
+  cycles). Programming refreshes the deadline, not the sector selection.
+  Frontend persistence remains unverified.
+- `layers` combines mode 0 scrolling, flipped tiles, an object and a window.
+  At half brightness white darkens to RGB565 0x7BD0, not 0x7BCF: blue
+  rounds up while red and green round down. This also holds across the
+  opening fade in a separate no-input capture.
 
 ## Probe authoring rules
 

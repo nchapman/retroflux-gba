@@ -1,9 +1,10 @@
 //! DMA channels 0-3: one element per event, interleaved with the CPU and
 //! other devices exactly like the hardware's bus arbitration.
 //!
-//! Enabling a channel arms its first element three cycles later; each
-//! element then costs two internal cycles plus the source and destination
-//! waits, and the CPU is blocked while a transfer is in flight.
+//! Enabling a channel arms its first element three cycles later and stops
+//! the CPU's run at that point; each element then costs two internal cycles
+//! plus the source and destination waits, and the CPU is blocked while a
+//! transfer is in flight.
 
 use super::{System, io};
 use crate::timeline::Event;
@@ -93,8 +94,15 @@ impl Dma {
         };
     }
 
-    /// CNT_H write: arming a disabled channel starts it.
-    pub(crate) fn write_control(&mut self, channel: usize, control: u16, sys: &mut System) -> u16 {
+    /// CNT_H write: arming a disabled channel starts it. `elapsed` is the
+    /// CPU's cycle count at the write.
+    pub(crate) fn write_control(
+        &mut self,
+        channel: usize,
+        control: u16,
+        sys: &mut System,
+        elapsed: i64,
+    ) -> u16 {
         let mask = if channel < 3 { 0xF7E0 } else { 0xFFE0 };
         let control = control & mask;
         let was_enabled = self.channel[channel].reg & REG_ENABLE != 0;
@@ -104,21 +112,32 @@ impl Dma {
             let ch = &mut self.channel[channel];
             ch.next_source = ch.source & !(width - 1);
             ch.next_dest = ch.dest & !(width - 1);
-            self.schedule(sys, channel);
+            self.schedule(sys, channel, elapsed);
+            self.update(sys);
         }
-        control
+        self.channel[channel].reg
     }
 
-    fn schedule(&mut self, sys: &mut System, channel: usize) {
-        match timing(self.channel[channel].reg) {
-            TIMING_NOW => {
-                self.channel[channel].when = sys.timeline.now() + DMA_START_DELAY;
-                self.channel[channel].next_count = self.channel[channel].count;
+    /// Cycles from now until the first element of the armed channel, if any.
+    pub fn first_element(&self, sys: &System) -> Option<i64> {
+        self.active
+            .map(|channel| self.channel[channel].when - sys.timeline.now())
+    }
+
+    fn schedule(&mut self, sys: &mut System, channel: usize, elapsed: i64) {
+        let ch = &mut self.channel[channel];
+        if timing(ch.reg) == TIMING_CUSTOM && matches!(channel, 1 | 2) {
+            // Sound DMA overrides destination stepping and transfer width.
+            ch.reg = (ch.reg & !(3 << 5)) | (2 << 5) | (1 << 10);
+            for (index, port) in [io::FIFO_A_LO, io::FIFO_B_LO].into_iter().enumerate() {
+                if ch.dest == 0x0400_0000 + port {
+                    sys.audio.fifo.bind(index, channel);
+                }
             }
-            TIMING_VBLANK | TIMING_HBLANK => return,
-            _ => {}
+        } else if timing(ch.reg) == TIMING_NOW {
+            ch.when = sys.timeline.now() + elapsed + DMA_START_DELAY;
+            ch.next_count = ch.count;
         }
-        self.update(sys);
     }
 
     /// Pick the armed channel with the earliest element and schedule it.
@@ -265,7 +284,22 @@ fn element_wait(sys: &System, region: usize, width: u32, first: bool) -> i64 {
     }
 }
 
-/// Channels armed on the VBlank trigger.
+/// A sound request is already due at the timer overflow, not three cycles later.
+pub(super) fn run_fifo(sys: &mut System, channel: usize, index: usize, late: i64) {
+    let mut dma = sys.dma;
+    let ch = &mut dma.channel[channel];
+    let port = [io::FIFO_A_LO, io::FIFO_B_LO][index];
+    if ch.reg & REG_ENABLE != 0
+        && timing(ch.reg) == TIMING_CUSTOM
+        && ch.next_dest == 0x0400_0000 + port
+    {
+        ch.when = sys.timeline.now() - late;
+        ch.next_count = 4;
+        dma.update(sys);
+        sys.dma = dma;
+    }
+}
+
 /// Start VBlank-timed channels.
 pub fn run_vblank(sys: &mut System, cycles: i64) {
     run(sys, TIMING_VBLANK, cycles);
