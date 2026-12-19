@@ -47,11 +47,25 @@ description = "Run all public and private gates in order without publishing"
 run = [
     { task = "check" },
     { task = "doctor:public" },
+    { task = "audit" },
+    { task = "coverage" },
     { task = "verify:full" },
 ]
 
 [tasks.test]
 run = "cargo test --locked --workspace"
+
+[tasks.audit]
+description = "Check locked dependencies, advisory data, sources and licenses"
+run = "cargo deny --locked --workspace --all-features check"
+
+[tasks.coverage]
+description = "Report native library and integration coverage (requires cargo-llvm-cov)"
+run = "cargo llvm-cov --locked -p retroflux-gba --lib --tests"
+
+[tasks."bench:compare"]
+description = "Compare synthetic native frames against a trusted local Git revision"
+run = "python3 -B tools/bench_compare.py"
 
 [tasks.lint]
 description = "Require the shared emulator lints on all targets and features"

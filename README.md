@@ -32,7 +32,8 @@ builds the pinned release with Cargo and caches it across projects. No global
 install or sibling checkout is needed. For a trusted development build, set
 `RETROFLUX_LAB` to its executable path.
 
-`mise run lint:complexity` and `mise run lint:strict` are advisory reviews.
+See [quality checks](docs/quality.md) for coverage, dependency audits,
+advisory lints and ROM-free benchmark comparisons.
 With the Retroflux frontend on PATH, try the debug build (Linux: use `.so`):
 
 ```sh
@@ -51,8 +52,8 @@ unset `RETROFLUX_LAB` for pinned release checks.
 - `mise run verify` rebuilds and compares all frozen acceptance routes.
 - `mise run verify:full` builds once, then runs doctor, power-on verification,
   reset and restore transitions, and battery checks in order.
-- `mise run release:check` runs `check`, `doctor:public` and `verify:full`,
-  stopping at the first failed gate. It does not publish anything. Optional
+- `mise run release:check` runs `check`, `doctor:public`, `audit`, `coverage`
+  and `verify:full`, stopping at the first failed gate. It does not publish anything. Optional
   TAS diagnostics remain separate (`mise run verify:tas`).
 
 See [gameplay verification](suites/gameplay/README.md) for project commands.
