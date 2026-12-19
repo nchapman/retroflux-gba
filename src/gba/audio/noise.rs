@@ -19,7 +19,18 @@ pub(super) struct Noise {
     tick: i64,
 }
 
+crate::state::record!(Noise {
+    polynomial, shift, edge, sample, playing, length, timed, envelope, volume, delay, origin, tick,
+} check |n| n.length <= 64 && n.volume <= 15 && n.sample <= 15
+    && [n.edge, n.origin.unwrap_or_default(), n.tick].iter().all(|t| (0..=i64::MAX / 2).contains(t)));
+
 impl Noise {
+    pub(super) fn valid_at(&self, now: i64) -> bool {
+        // A clocked envelope/length counter cannot be arbitrarily far behind.
+        let tick = now / TICK - self.origin.unwrap_or_default();
+        (!self.timed && self.delay == 0) || self.tick.abs_diff(tick) <= 2
+    }
+
     pub(super) fn write(&mut self, time: i64, address: u32, value: u8) {
         // A master-enable edge starts the sequencer on the next global tick.
         if address == 0x84 {

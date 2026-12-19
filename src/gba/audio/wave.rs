@@ -18,6 +18,12 @@ pub(super) struct Wave {
     powered: bool,
 }
 
+crate::state::record!(Wave {
+    ram, control, volume, divider, playing, next_sample, held, length, timed, next_length, powered,
+} check |w| w.divider < 2048 && w.volume < 8 && w.length <= 256 && (0..=15).contains(&w.held)
+    && w.ram.iter().flatten().all(|n| *n < 16)
+    && [w.next_sample, w.next_length].iter().all(|n| (0..=i64::MAX / 2).contains(n)));
+
 impl Wave {
     fn period(&self) -> i64 {
         8 * i64::from(2048 - self.divider)

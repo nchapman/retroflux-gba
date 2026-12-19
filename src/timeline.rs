@@ -42,6 +42,52 @@ pub struct Timeline {
     pending: [bool; EVENT_COUNT],
 }
 
+// Store deadlines, not the intrusive list. Reinsertions reconstruct tie
+// order and cannot create links that cycle or refer to unknown devices.
+impl crate::state::Field for Timeline {
+    fn size(&self) -> usize {
+        self.now.size() + self.deadlines.size() + self.pending.size()
+    }
+
+    fn put(&self, out: &mut retroflux_state::Writer<'_>) -> Result<(), retroflux_sdk::CoreError> {
+        out.write(&self.now)?;
+        out.write(&self.deadlines)?;
+        Ok(out.write(&self.pending)?)
+    }
+
+    fn read_field(
+        &mut self,
+        input: &mut retroflux_state::Reader<'_>,
+    ) -> Result<(), retroflux_sdk::CoreError> {
+        use Event::*;
+        const EVENTS: [Event; EVENT_COUNT] = [
+            Irq, Video, Sequencer, Audio, Timer0, Timer1, Timer2, Timer3, Dma,
+        ];
+        *self = Self::new();
+        self.now = input.read()?;
+        self.deadlines = input.read()?;
+        let pending = input.read::<[bool; EVENT_COUNT]>()?;
+        if !(0..=i64::MAX / 2).contains(&self.now)
+            || ![Video, Audio, Sequencer]
+                .iter()
+                .all(|e| pending[*e as usize])
+        {
+            return Err("invalid scheduler clock or missing periodic event".into());
+        }
+        for event in EVENTS {
+            let index = event as usize;
+            if pending[index] {
+                let when = self.deadlines[index];
+                if when.abs_diff(self.now) > 1 << 27 {
+                    return Err("invalid device deadline".into());
+                }
+                self.schedule_at(event, when);
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Timeline {
     /// An empty timeline at time zero.
     pub fn new() -> Self {

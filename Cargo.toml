@@ -9,6 +9,7 @@ lto = "fat"
 codegen-units = 1
 
 [workspace.dependencies]
+retroflux-state = { git = "https://github.com/nchapman/retroflux.git", rev = "e80aacb6fea08b72042d3a9702f03b9db8f9b959" }
 retroflux-libretro-export = { git = "https://github.com/nchapman/retroflux.git", rev = "e80aacb6fea08b72042d3a9702f03b9db8f9b959" }
 retroflux-sdk = { git = "https://github.com/nchapman/retroflux.git", rev = "e80aacb6fea08b72042d3a9702f03b9db8f9b959" }
 retroflux-test-host = { git = "https://github.com/nchapman/retroflux.git", rev = "e80aacb6fea08b72042d3a9702f03b9db8f9b959" }
@@ -28,12 +29,13 @@ publish.workspace = true
 name = "native_retroflux_gba"
 
 [dependencies]
-blip_buf = "0.2.1"
 retroflux-sdk.workspace = true
+retroflux-state.workspace = true
+sha2 = "0.11.3"
 
 [dev-dependencies]
+blip_buf = "0.2.1"
 retroflux-test-host.workspace = true
-sha2 = "0.11.3"
 
 [lints]
 workspace = true

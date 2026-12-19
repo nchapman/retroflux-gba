@@ -283,8 +283,10 @@ impl Gba {
         self.cpu = Cpu::new();
         let mut save = std::mem::take(&mut self.sys.mem.save);
         save.reset();
-        self.sys = System::new(rom);
-        self.sys.mem.save = save;
+        let mut sys = System::new(rom);
+        sys.audio.inherit_dac(&self.sys.audio);
+        sys.mem.save = save;
+        self.sys = sys;
         let entry = if self.sys.mem.rom_len() >= 0xC4 {
             BASE_CART
         } else {

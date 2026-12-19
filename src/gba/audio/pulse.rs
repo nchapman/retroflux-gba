@@ -18,6 +18,11 @@ pub(super) struct Pulse {
     pub(super) enabled: bool,
 }
 
+crate::state::record!(Pulse {
+    divider, sweep, shadow, sweep_delay, subtracted, phase, edge, duty, envelope, volume, sample, remaining, enabled,
+} check |p| p.divider < 2048 && p.shadow < 2048 && p.duty < 4 && p.phase < 8 && p.volume <= 15
+    && (0..=15).contains(&p.sample) && (0..=i64::MAX / 2).contains(&p.edge));
+
 impl Pulse {
     fn advance(&mut self, time: i64) {
         let period = 16 * i64::from(2048 - self.divider);

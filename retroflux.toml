@@ -13,12 +13,18 @@ sha256 = "e2525c40c10715ac8d391a643e4b8002d3396d87093d928db91620c0f9aa93ed"
 player = "model"
 presets = "suites/gameplay/presets/gba.json"
 
+[transitions]
+host_owned_saves = true
+replay_memory = ["system", "vram"]
+
 [suites.gba]
 mode = "gba"
 group = "acceptance"
 plan = "suites/gameplay/acceptance/gba.json"
 workspace = "gameplay/gba"
 pins = "suites/gameplay/acceptance/gba.sha256"
+# Frozen routes that write non-erased battery bytes on the reference.
+saves = { minimum_routes = 18 }
 
 [suites.tas-gba]
 mode = "gba"

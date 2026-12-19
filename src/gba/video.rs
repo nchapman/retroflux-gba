@@ -124,6 +124,16 @@ pub struct Renderer {
     cache: cache::RowCache,
 }
 
+// The frame and reset-row mask are observable. The decoded row cache,
+// object indices and line scratch are rebuilt from restored physical memory.
+crate::state::record!(Video { vcount, hblank_next, frame_done, should_stall, frame_counter, output, renderer }
+    check |v| v.vcount < VERTICAL_TOTAL);
+crate::state::record!(Renderer {
+    sx, sy, refx, refy, dx, dmx, dy, dmy, enabled, next_y, nonzero_registers, reset_rows,
+} check |r| r.next_y < super::HEIGHT && r.enabled.iter().all(|n| (-4..=ENABLED_MAX).contains(n))
+    && [r.dx, r.dmx, r.dy, r.dmy].iter().all(|n| i16::try_from(*n).is_ok())
+    && [r.sx, r.sy, r.refx, r.refy].iter().all(|n| n.unsigned_abs() < 1 << 29));
+
 impl Video {
     /// A controller at the power-on line with an empty frame.
     pub fn new() -> Self {

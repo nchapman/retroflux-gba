@@ -829,6 +829,7 @@ version = "0.1.0"
 dependencies = [
  "blip_buf",
  "retroflux-sdk",
+ "retroflux-state",
  "retroflux-test-host",
  "sha2",
 ]
@@ -895,6 +896,11 @@ dependencies = [
  "bytemuck",
  "retroflux-core",
 ]
+
+[[package]]
+name = "retroflux-state"
+version = "0.1.0"
+source = "git+https://github.com/nchapman/retroflux.git?rev=e80aacb6fea08b72042d3a9702f03b9db8f9b959#e80aacb6fea08b72042d3a9702f03b9db8f9b959"
 
 [[package]]
 name = "retroflux-test-host"

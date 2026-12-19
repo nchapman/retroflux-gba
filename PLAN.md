@@ -115,6 +115,32 @@ marker does not imply no backup storage.
    pilot. Expand by observed device coverage, not per-game exceptions. Keep
    performance optimizations behind differential tests.
 
+## Lifecycle gates
+
+Lab reuses the frozen inputs. After rebuilding and running `doctor`, run
+both checks in addition to power-on `verify`:
+
+```sh
+mise run lab -- --local retroflux.local.toml suite transitions --suite gba
+mise run lab -- --local retroflux.local.toml suite saves --suite gba
+```
+
+- **Transitions:** require all 29 routes to match the reference for 60
+  steps after reset and replay exactly for 60 steps from a midpoint
+  snapshot. Replay compares the candidate against itself, including EWRAM
+  and VRAM; it does not load reference states.
+- **Saves:** discover the first live change rather than assuming a midpoint
+  write. Require at least 18 routes to demonstrate no battery rollback on
+  state load, cold transfer to a fresh session and exact full-context replay
+  including save bytes. Unchanged routes are skips, not passes.
+
+The SDK reserves a fixed 128 KiB erased (`0xff`) buffer per cartridge before
+bus traffic identifies SRAM, Flash or EEPROM. The host owns those bytes.
+Machine state includes the protocol and any in-flight response, not the
+battery image. For rewind, restore the matching battery first, then the
+machine snapshot. Cold transfer checks the host boundary, not disk I/O or
+in-game menu progress.
+
 **Done for the declared scope:** every frozen case matches from cold load to
 its expected endpoint on video, audio, AV and shutdown with no blockers.
 Require ROM-free checks, native/export parity, reset, restore and persistence

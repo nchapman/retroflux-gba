@@ -98,6 +98,18 @@ pub struct Cpu {
     pub halted: bool,
 }
 
+crate::state::record!(Banks {
+    sp_lr,
+    fiq_r8_r12,
+    spsr
+});
+crate::state::record!(Cpu {
+    r, banks, poll, cpsr, privilege, spsr, prefetch, active_region, active_mask, active_offset,
+    cycles, next_event, halted,
+} check |c| c.privilege <= 0x1f
+    && (0..=i64::from(i32::MAX)).contains(&c.cycles)
+    && (-0x10000..=0x10000).contains(&c.next_event));
+
 impl Cpu {
     /// Power-on state before the firmware or cartridge entry is selected.
     pub fn new() -> Self {

@@ -4,7 +4,10 @@
 pub mod arm;
 pub mod gba;
 mod memory;
+mod state;
 pub mod timeline;
+
+use sha2::{Digest, Sha256};
 
 use retroflux_sdk::{
     AvInfo, Button, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry,
@@ -84,6 +87,7 @@ const INPUT_DESCRIPTORS: &[InputDescriptor] = &[
 pub struct Core {
     machine: gba::Gba,
     drain: Drain,
+    content_id: [u8; 32],
 }
 
 /// How the reference frontend paces audio: each step it releases a 180-step
@@ -134,6 +138,7 @@ impl Emulator for Core {
             }
         };
         Ok(Self {
+            content_id: Sha256::digest(&rom).into(),
             machine: gba::Gba::new(rom),
             drain: Drain::new(),
         })
@@ -171,7 +176,9 @@ impl Emulator for Core {
             }
         }
         self.machine.set_keys(pressed);
+        self.machine.sys.mem.save.import(frame.save_ram());
         self.machine.run_frame();
+        self.machine.sys.mem.save.export(frame.save_ram());
         frame.present_rgb565(
             &self.machine.sys.video.output,
             gba::WIDTH as u32,
@@ -199,6 +206,30 @@ impl Emulator for Core {
 
     fn video_ram(&self) -> &[u8] {
         &self.machine.sys.mem.vram
+    }
+
+    fn save_ram_bytes(&self) -> usize {
+        if self.machine.sys.mem.rom.is_empty() {
+            0
+        } else {
+            gba::save::BATTERY_BYTES
+        }
+    }
+
+    fn init_save_ram(&self, bytes: &mut [u8]) {
+        bytes.fill(0xff);
+    }
+
+    fn state_bytes(&self) -> usize {
+        self.snapshot_size()
+    }
+
+    fn serialize(&self, bytes: &mut [u8]) -> Result<(), CoreError> {
+        self.capture(bytes)
+    }
+
+    fn unserialize(&mut self, bytes: &[u8]) -> Result<(), CoreError> {
+        self.restore(bytes)
     }
 
     fn reset(&mut self) {

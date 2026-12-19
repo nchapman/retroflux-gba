@@ -3,7 +3,7 @@
 //! The frontend sees completed four-sample blocks, not partial mixer events.
 
 use super::{CYCLES_PER_FRAME, fifo::Fifo};
-use blip_buf::BlipBuf;
+mod filter;
 mod noise;
 mod pulse;
 mod wave;
@@ -29,6 +29,7 @@ pub const NOMINAL_SAMPLES: u32 =
     (SAMPLE_RATE as f32 * CYCLES_PER_FRAME as f32 / CPU_HZ as f32) as u32;
 
 /// Stereo DAC with separate held input, filter history and queued samples.
+#[derive(Default)]
 pub struct Audio {
     /// Timer-clocked Direct Sound channels.
     pub fifo: Fifo,
@@ -37,40 +38,29 @@ pub struct Audio {
     noise: noise::Noise,
     routing: u16,
     sequencer_step: Option<u8>,
-    channels: [BlipBuf; 2],
+    channels: [filter::Filter; 2],
     previous: [i32; 2],
+    interval_start: [[i32; 2]; 2],
     clock: u32,
     next_dac: i64,
-    error: Option<&'static str>,
 }
 
-impl Default for Audio {
-    fn default() -> Self {
-        let mut channels = std::array::from_fn(|_| BlipBuf::new(CAPACITY + BLOCK_SAMPLES));
-        let mut error = None;
-        for filter in &mut channels {
-            if let Err(reason) = filter.set_rates(CPU_HZ as f64, f64::from(SAMPLE_RATE)) {
-                error = Some(reason);
-            }
-            filter.clear();
-        }
-        Self {
-            fifo: Fifo::default(),
-            pulses: Default::default(),
-            wave: wave::Wave::default(),
-            noise: noise::Noise::default(),
-            routing: 0,
-            sequencer_step: None,
-            channels,
-            previous: [0; 2],
-            clock: 0,
-            next_dac: 0,
-            error,
-        }
-    }
-}
+crate::state::record!(Audio {
+    fifo, pulses, wave, noise, routing, sequencer_step, channels, previous, interval_start, clock, next_dac,
+} check |a| {
+    let pending = if a.clock >= BLOCK_CLOCK / 2 { BLOCK_SAMPLES / 2 } else { 0 };
+    let ready = a.channels[0].available();
+    a.clock < BLOCK_CLOCK && a.clock.is_multiple_of(64) && a.sequencer_step.is_none_or(|s| s < 8)
+        && (pending..=CAPACITY + BLOCK_SAMPLES).contains(&ready)
+        && ready == a.channels[1].available()
+        && a.previous.iter().chain(a.interval_start.iter().flatten()).all(|s| s.unsigned_abs() <= 1023 * 48)
+});
 
 impl Audio {
+    pub(crate) fn valid_at(&self, now: i64) -> bool {
+        self.next_dac.abs_diff(now) <= 2 * SAMPLE_INTERVAL as u64 && self.noise.valid_at(now)
+    }
+
     pub(super) fn write_psg(&mut self, time: i64, address: u32, value: u8) {
         if matches!(address, 0x70..=0x75 | 0x84 | 0x90..=0x9f) {
             self.wave.write(time, address, value);
@@ -162,10 +152,20 @@ impl Audio {
         self.advance(time - period + 1, bias, control);
     }
 
+    /// Reset clears the filter and queue but retains the delta baseline
+    /// and the two mixer slots read by the startup event.
+    pub(super) fn inherit_dac(&mut self, old: &Self) {
+        self.previous = old.previous;
+        self.interval_start = old.interval_start;
+    }
+
     /// Publish the completed mixer interval, including the startup interval.
     pub(super) fn sample(&mut self, time: i64, bias: u16, control: u16) {
         if time == 0 {
-            self.next_dac = -SAMPLE_INTERVAL;
+            for levels in self.interval_start {
+                self.push(levels, 512);
+            }
+            return;
         }
         self.advance(time, bias, control);
     }
@@ -179,37 +179,39 @@ impl Audio {
         while self.next_dac < time {
             let [pl, pr] = self.psg(control);
             self.next_dac += i64::from(period);
-            if self.available() >= CAPACITY || self.error.is_some() {
+            if self.available() >= CAPACITY {
                 continue;
             }
             let center = i32::from(bias & 0x3ff);
             let dac = [left + pl, right + pr].map(|s| ((s + center).clamp(0, 1023) - center) * 48);
-            if let Err(reason) = self.push(dac, period) {
-                self.error = Some(reason);
-            }
+            self.push(dac, period);
         }
     }
 
-    fn push(&mut self, levels: [i32; 2], period: u32) -> Result<(), &'static str> {
+    fn push(&mut self, levels: [i32; 2], period: u32) {
         // A drain preserves only 18 filter slots beyond the readable queue.
         // Keep each 16-slot impulse within that tail by committing two samples
         // at a time, even though the frontend sees only complete blocks.
         let half = BLOCK_CLOCK / 2;
         let offset = self.clock % half;
+        if offset == 0 {
+            self.interval_start[0] = levels;
+        } else if offset == period {
+            self.interval_start[1] = levels;
+        }
         for (i, level) in levels.into_iter().enumerate() {
             let change = level - self.previous[i];
             if change != 0 {
-                self.channels[i].add_delta(offset, change)?;
+                self.channels[i].add(offset, change);
                 self.previous[i] = level;
             }
         }
         if offset + period >= half {
             for channel in &mut self.channels {
-                channel.end_frame(half)?;
+                channel.commit_pair();
             }
         }
         self.clock = (self.clock + period) % BLOCK_CLOCK;
-        Ok(())
     }
 
     /// Stereo output pairs available to the frontend.
@@ -219,7 +221,7 @@ impl Audio {
         } else {
             0
         };
-        self.channels[0].samples_avail() - pending
+        self.channels[0].available() - pending
     }
 
     /// Drain at most the requested number of pairs, retaining filter history.
@@ -227,19 +229,13 @@ impl Audio {
     /// # Errors
     /// Returns a filtering error if a channel overran or lost synchronization.
     pub fn take(&mut self, count: usize) -> Result<Vec<[i16; 2]>, &'static str> {
-        if let Some(reason) = self.error {
-            return Err(reason);
+        if self.channels[0].available() != self.channels[1].available() {
+            return Err("unbalanced stereo output");
         }
         let count = count.min(self.available() as usize);
         let mut samples = vec![[0; 2]; count];
-        let mut mono = vec![0; count];
         for (index, channel) in self.channels.iter_mut().enumerate() {
-            if channel.read_samples(&mut mono, false) != count {
-                return Err("unbalanced stereo output");
-            }
-            for (sample, &value) in samples.iter_mut().zip(&mono) {
-                sample[index] = value;
-            }
+            channel.drain(&mut samples, index);
         }
         Ok(samples)
     }
@@ -248,6 +244,33 @@ impl Audio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_replays_the_first_two_dac_slots_against_the_last_level() {
+        use crate::gba::Gba;
+
+        let mut gba = Gba::new(vec![0; 512]);
+        for _ in 0..8 {
+            gba.sys.audio.push([960, -960], 512);
+        }
+        // At double resolution a mixer interval holds four DAC slots.
+        for level in [192, 384, 576, 768] {
+            gba.sys.audio.push([level, -level], 256);
+        }
+        gba.reset();
+        let audio = &mut gba.sys.audio;
+        assert_eq!(audio.available(), 0);
+        audio.sample(0, 512, 0);
+        audio.sample(15 * SAMPLE_INTERVAL, 512, 0);
+
+        // The filter itself starts empty. The startup interval reuses two
+        // levels at normal resolution before the reset mixer goes silent.
+        let mut expected = Audio::default();
+        for level in [192, 384].into_iter().chain([0; 30]) {
+            expected.push([level - 768, 768 - level], 512);
+        }
+        assert_eq!(audio.take(32).unwrap(), expected.take(32).unwrap());
+    }
 
     #[test]
     fn unrouted_noise_clocks_length_at_the_dac() {
@@ -269,7 +292,7 @@ mod tests {
             let mut output = Vec::new();
             for slot in 0..64 {
                 let level = if slot == 14 { 24_000 } else { 0 };
-                audio.push([level, -level], 256).unwrap();
+                audio.push([level, -level], 256);
                 if slot == 14 && drain_early {
                     assert_eq!(audio.available(), 4);
                     output.extend(audio.take(4).unwrap());

@@ -16,6 +16,10 @@ struct Stream {
     dma: Option<usize>,
 }
 
+crate::state::record!(Fifo { streams });
+crate::state::record!(Stream { words, head, queued, pending, remaining, sample, dma }
+    check |s| s.head < WORDS && s.queued < WORDS && s.remaining <= 4 && s.dma.is_none_or(|i| i < 4));
+
 impl Stream {
     fn push(&mut self, word: u32) -> u32 {
         self.words[(self.head + self.queued) % WORDS] = word;
