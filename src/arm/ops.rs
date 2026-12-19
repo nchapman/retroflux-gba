@@ -16,7 +16,7 @@ pub fn addition_flags(cpu: &mut Cpu, m: u32, n: u32, d: u32) {
     cpu.cpsr = (cpu.cpsr & !(FLAG_N | FLAG_Z | FLAG_C | FLAG_V))
         | (d & FLAG_N)
         | nz_zero(d)
-        | carry_from(m, n, d)
+        | (u32::from(d < m) << 29)
         | v_addition(m, n, d);
 }
 
@@ -55,10 +55,6 @@ pub fn logical_flags(cpu: &mut Cpu, value: u32, carry: u32) {
         | (value & FLAG_N)
         | nz_zero(value)
         | (carry << 29);
-}
-
-fn carry_from(m: u32, n: u32, d: u32) -> u32 {
-    ((((m >> 31) + (n >> 31)) > (d >> 31)) as u32) << 29
 }
 
 fn borrow_from(m: u32, n: u32) -> u32 {

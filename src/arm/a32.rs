@@ -59,9 +59,7 @@ pub(super) fn run_step<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System) {
             data_processing(cpu, sys, opcode, &mut cycles)
         }
         0 if FOLD && plain_mul(opcode) && cpu.active_region == 3 => {
-            multiply(cpu, sys, opcode, &mut cycles);
-            cpu.cycles += cycles;
-            run_registers(cpu, sys);
+            run_registers(cpu, sys, opcode);
             return;
         }
         0 if is_multiply(opcode) => multiply_group(cpu, sys, opcode, &mut cycles),
@@ -75,6 +73,8 @@ pub(super) fn run_step<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System) {
             cpu.cycles += cycles;
             if FOLD && matches!(cpu.prefetch[1], 0x8aff_fffd | 0x1aff_fffd) {
                 repeat_countdown(cpu, sys);
+            } else if FOLD && opcode == 0xbaff_fffb && cpu.active_region == 0 {
+                crate::gba::bios::repeat_video_copy(cpu, sys);
             }
             return;
         }
@@ -91,40 +91,73 @@ fn plain_mul(op: u32) -> bool {
     op & 0x0ff0_00f0 == 0x90
 }
 
-/// Stay in the zero-wait IWRAM path for bursts of unconditional, non-S
-/// arithmetic. Leave PC destinations and register shifts to the full decoder.
+/// An ordinary MUL in IWRAM has no fetch waits or cartridge prefetch stall.
+fn iwram_mul(cpu: &mut Cpu, op: u32) -> i64 {
+    let rd = (op >> 16 & 15) as usize;
+    if rd == PC {
+        return 0;
+    }
+    let rs = cpu.r[(op >> 8 & 15) as usize];
+    cpu.r[rd] = rs.wrapping_mul(cpu.r[(op & 15) as usize]);
+    multiply_wait(rs, true)
+}
+
+/// Keep the pipeline local through IWRAM arithmetic. Materialize it before
+/// bus accesses, which can observe the queue or change the next deadline.
 #[inline(never)]
-fn run_registers(cpu: &mut Cpu, sys: &mut System) {
-    let carry = cpu.cpsr >> 29 & 1;
-    while cpu.cycles < cpu.next_event && cpu.active_region == 3 && !cpu.thumb() {
-        let op = opcode(cpu);
-        // AL, data-processing class, S clear. Exclude test/status
-        // operations below: those encodings also contain BX and MSR.
-        if op & 0xfc10_0000 != 0xe000_0000 {
-            break;
-        }
+fn run_registers(cpu: &mut Cpu, sys: &mut System, first: u32) {
+    let mut cycles = cpu.cycles + 1 + iwram_mul(cpu, first);
+    let [mut op, mut next] = cpu.prefetch;
+    let mut pc = cpu.r[PC];
+    while cycles < cpu.next_event && cpu.active_region == 3 && !cpu.thumb() {
         let rd = (op >> 12 & 15) as usize;
         let rn = (op >> 16 & 15) as usize;
-        let kind = op >> 21 & 15;
-        if op & 0x0200_0010 == 0x10 {
-            if !plain_mul(op) || rn == PC {
-                break;
+        let rm = (op & 15) as usize;
+        match op >> 20 {
+            0xe00 if plain_mul(op) => {
+                cpu.r[PC] = pc.wrapping_add(4);
+                cycles += iwram_mul(cpu, op);
             }
-            advance_pipeline(cpu, sys);
-            // MUL encodes its destination in the ALU Rn field.
-            let rs = cpu.r[(op >> 8 & 15) as usize];
-            cpu.cycles += multiply_wait(rs, true);
-            cpu.r[rn] = rs.wrapping_mul(cpu.r[(op & 15) as usize]);
-        } else {
-            if rd == PC || matches!(kind, 8..=11) {
-                break;
+            // Common flag-preserving operations need neither a PC update nor
+            // the general ALU/flags dispatch when their operands exclude PC.
+            0xe08 if op & 0x10 == 0 && rd != PC && rn != PC && rm != PC => {
+                let m = arm_shifted_operand(cpu, op, cpu.cpsr >> 29 & 1).0;
+                cpu.r[rd] = cpu.r[rn].wrapping_add(m);
             }
-            advance_pipeline(cpu, sys);
-            let operand = arm_shifted_operand(cpu, op, carry).0;
-            cpu.r[rd] = alu(kind, cpu.r[rn], operand, carry).0;
+            0xe3c if rd != PC && rn != PC => {
+                cpu.r[rd] = cpu.r[rn] & !super::ops::arm_immediate(op);
+            }
+            // Exclude register shifts, special encodings (BX, PSR) and PC writes.
+            0xe00..=0xe3f
+                if op & 0x0200_0010 != 0x10 && op & 0x0190_0000 != 0x0100_0000 && rd != PC =>
+            {
+                cpu.r[PC] = pc.wrapping_add(4);
+                data_processing(cpu, sys, op, &mut cycles);
+            }
+            _ if op >> 28 != 14 && !cpu.condition((op >> 28) as u8) => {}
+            // Mode 3 transfers, including predicated loads and stores.
+            _ if op & 0x0e00_0090 == 0x90 && op & 0x60 != 0 && rn != PC && rd != PC => {
+                pc = pc.wrapping_add(4);
+                cpu.r[PC] = pc;
+                cpu.prefetch = [next, sys.fetch(cpu, pc)];
+                cpu.cycles = cycles;
+                let mut elapsed = 1;
+                halfword_transfer(cpu, sys, op, &mut elapsed);
+                pc = cpu.r[PC];
+                [op, next] = cpu.prefetch;
+                cycles = cpu.cycles + elapsed;
+                continue;
+            }
+            _ => break,
         }
-        cpu.cycles += 1;
+        cycles += 1;
+        pc = pc.wrapping_add(4);
+        op = next;
+        next = sys.fetch(cpu, pc);
     }
+    cpu.r[PC] = pc;
+    cpu.prefetch = [op, next];
+    cpu.cycles = cycles;
 }
 
 /// Fold complete iterations of `subs Rn,Rn,#step; bhi/bne .-4` after
@@ -498,6 +531,7 @@ fn load_store(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
     }
 }
 
+#[inline(always)]
 fn halfword_transfer(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
     let rd = (opcode >> 12 & 0xF) as usize;
     let pre_indexed = opcode & 0x0100_0000 != 0;

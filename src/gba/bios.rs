@@ -8,6 +8,9 @@
 //! dispatch between the two, following the reference's accounting
 //! (`docs/ORACLE.md`).
 
+mod copy;
+pub(crate) use copy::repeat_video_copy;
+
 use crate::arm::{self, Cpu};
 use crate::gba::{System, affine, io, unpack};
 

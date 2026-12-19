@@ -1,8 +1,8 @@
 //! Indexed background drawing for tile layers and unscaled mode 4 rows.
 //! Keep the two frontmost palette indices, then resolve blending and color once.
 use super::{
-    BACKDROP, ENABLED_MAX, OBJ, Pixel, Renderer, System, WIDTH, affine_index, color565, contains,
-    effect, half, io,
+    BACKDROP, DisplayMemory, ENABLED_MAX, OBJ, Pixel, Renderer, WIDTH, affine_index, color565,
+    contains, effect, half, io,
 };
 
 // Order in bits 10..15, OBJ translucency in bit 9, palette index in
@@ -66,7 +66,7 @@ fn narrow(row: &[u8], bank: u8) -> [u8; 8] {
 
 /// Decode complete tiles into a padded line, including the tiles partially
 /// visible at the left and right edges of a scrolled background.
-fn text_row(sys: &System, ctrl: u16, scroll: usize, y: usize) -> [u8; WIDTH + 8] {
+fn text_row(sys: &DisplayMemory<'_>, ctrl: u16, scroll: usize, y: usize) -> [u8; WIDTH + 8] {
     let large_x = usize::from(ctrl >> 14 & 1);
     let block_y = (y >> 8 & usize::from(ctrl >> 15)) << large_x;
     let map = (usize::from(ctrl >> 8 & 31) + block_y) * 2048 + ((y / 8) & 31) * 64;
@@ -97,7 +97,7 @@ fn text_row(sys: &System, ctrl: u16, scroll: usize, y: usize) -> [u8; WIDTH + 8]
 }
 
 impl Renderer {
-    fn fill_masks(&self, sys: &System, y: usize, masks: &mut [u16; WIDTH]) {
+    fn fill_masks(&self, sys: &DisplayMemory<'_>, y: usize, masks: &mut [u16; WIDTH]) {
         let display = sys.reg(io::DISPCNT);
         if display & 0xe000 == 0 {
             return;
@@ -127,7 +127,13 @@ impl Renderer {
         }
     }
 
-    pub(super) fn compose_indexed(&mut self, sys: &System, y: usize, mode: u16, translucent: bool) {
+    pub(super) fn compose_indexed(
+        &mut self,
+        sys: &DisplayMemory<'_>,
+        y: usize,
+        mode: u16,
+        translucent: bool,
+    ) {
         let blend = sys.reg(0x50);
         // A translucent OBJ can force alpha even outside a blend window,
         // but only if a second target exists. Otherwise ignore lower layers.

@@ -662,6 +662,91 @@ fn iwram_arithmetic_matches_steps_at_multiply_and_pipeline_boundaries() {
 }
 
 #[test]
+fn iwram_multiply_pc_operands_match_steps_at_entry_and_mid_burst() {
+    // The scalar decoder ignores a multiply to PC, but reads of PC must
+    // still see the current pipeline position, including inside a burst.
+    let code = words(&[
+        0xe00f_0190, // mul pc,r0,r1
+        0xe002_019f, // mul r2,pc,r1
+        0xe00f_0291, // mul pc,r1,r2
+        0xe003_0f91, // mul r3,r1,pc
+        0xeaff_fffe, // b .
+    ]);
+    let machine = || {
+        let mut gba = rom(&[]);
+        gba.sys.mem.iwram[..code.len()].copy_from_slice(&code);
+        gba.cpu.jump(&mut gba.sys, 0x0300_0000);
+        gba.cpu.r[0] = 0x1000_0000;
+        gba.cpu.r[1] = 3;
+        gba
+    };
+    for duration in 1..=12 {
+        compare_run(&mut machine(), &mut machine(), duration);
+    }
+}
+
+#[test]
+fn iwram_predicates_and_transfers_match_steps_at_every_deadline() {
+    // Place the MUL and flag update just before a mirror boundary. STRH
+    // overwrites the immediate of an ADD already in the fetch queue.
+    let code = words(&[
+        0xe002_0190, // mul r2,r0,r1
+        0xe1b0_30a2, // movs r3,r2,lsr #1
+        0x8a00_0000, // bhi store
+        0x00d4_50d1, // ldrsbeq r5,[r4],#1
+        0xe1c6_20b0, // store: strh r2,[r6]
+        0xe1d4_70f0, // ldrsh r7,[r4]
+        0xe288_8003, // add r8,r8,#3
+        0xe09f_9007, // adds r9,pc,r7
+        0x31c4_90b2, // strhcc r9,[r4,#2]
+        0xe10f_a000, // mrs r10,cpsr
+        0xeaff_fffe, // b .
+    ]);
+    let mut fast = rom(&[]);
+    let mut slow = rom(&[]);
+    // BHI taken, LDRSB executed and LDRSB skipped are distinct paths.
+    for factor in [3, 1, 0x1234_5678] {
+        for duration in 1..40 {
+            for gba in [&mut fast, &mut slow] {
+                gba.sys.mem.iwram[0x7ff8..].copy_from_slice(&code[..8]);
+                gba.sys.mem.iwram[..code.len() - 8].copy_from_slice(&code[8..]);
+                gba.sys.mem.ewram[..4].copy_from_slice(&[0xc0, 0x80, 0, 0]);
+                gba.cpu.jump(&mut gba.sys, 0x0300_7ff8);
+                gba.cpu.r[0] = 1;
+                gba.cpu.r[1] = factor;
+                gba.cpu.r[4] = 0x0200_0000;
+                gba.cpu.r[6] = 0x0300_0010;
+                gba.cpu.r[8] = 0;
+            }
+            compare_run(&mut fast, &mut slow, duration);
+            assert_eq!(fast.sys.mem.iwram, slow.sys.mem.iwram);
+            assert_eq!(fast.sys.mem.ewram, slow.sys.mem.ewram);
+        }
+        assert_eq!(fast.cpu.r[8], 3);
+    }
+}
+
+#[test]
+fn firmware_copy_waits_for_contended_vram_before_advancing_again() {
+    let machine = || {
+        let mut gba = rom(&[]);
+        gba.sys.mem.iwram[..32].fill(0x55);
+        gba.sys.video.should_stall = true;
+        gba.sys.set_reg(0, 0x0c02); // both affine backgrounds enabled
+        gba.cpu.jump(&mut gba.sys, 0x29c); // taken BLT in CpuSet
+        gba.cpu.cpsr |= arm::FLAG_N;
+        gba.cpu.r[12] = 0x0300_0000;
+        gba.cpu.r[5] = 0x0600_0000;
+        gba.cpu.r[4] = 0x0600_0020;
+        gba
+    };
+    let mut fast = machine();
+    compare_run(&mut fast, &mut machine(), 64);
+    assert_eq!(fast.cpu.r[5], 0x0600_0002);
+    assert_eq!(&fast.sys.mem.vram[..4], &[0x55, 0x55, 0, 0]);
+}
+
+#[test]
 fn contiguous_blocks_match_sparse_transfers_across_mirrors() {
     use native_retroflux_gba::gba::Block;
     for address in [

@@ -498,7 +498,7 @@ fn literal_address(pc: u32, op: u32) -> u32 {
     (pc & !3).wrapping_add((op & 0xff) << 2)
 }
 
-fn stable_load(cpu: &Cpu, op: u32) -> bool {
+fn stable_load(cpu: &Cpu, sys: &System, op: u32) -> bool {
     let scale = match op >> 11 {
         9 => {
             // The probe runs before the decoder advances the Thumb pipeline.
@@ -511,6 +511,12 @@ fn stable_load(cpu: &Cpu, op: u32) -> bool {
         _ => return false,
     };
     let address = immediate_address(cpu, op, scale);
+    if scale == 1 && sys.mem.eeprom_port(address) {
+        return sys.mem.save.stable_serial_status(
+            sys.sys_time(cpu),
+            sys.timeline.now().saturating_add(cpu.next_event),
+        );
+    }
     // DISPSTAT and VCOUNT are plain halfword latches updated only at
     // device events. Other I/O may sample the clock or have side effects.
     matches!(address >> 24, 2 | 3) || (scale == 1 && matches!(address, 0x0400_0004 | 0x0400_0006))
@@ -519,13 +525,14 @@ fn stable_load(cpu: &Cpu, op: u32) -> bool {
 #[test]
 fn literal_probe_checks_the_address_after_pipeline_advance() {
     let mut cpu = Cpu::new();
+    let sys = System::new(vec![]);
     // LDR r0,[pc,#4] at the very end of the Game Pak window.
     cpu.r[PC] = 0x0dff_fffc;
-    assert!(!stable_load(&cpu, 0x4801));
+    assert!(!stable_load(&cpu, &sys, 0x4801));
     cpu.r[PC] -= 2;
-    assert!(!stable_load(&cpu, 0x4801));
+    assert!(!stable_load(&cpu, &sys, 0x4801));
     cpu.r[PC] -= 2;
-    assert!(stable_load(&cpu, 0x4801));
+    assert!(stable_load(&cpu, &sys, 0x4801));
 }
 
 // Allow single-register saves and restores only on aligned RAM stacks.
@@ -568,12 +575,12 @@ fn repeat_stable_wait(cpu: &mut Cpu, sys: &mut System) {
     for _ in 0..16 {
         let op = opcode(cpu);
         match op {
-            0..=0x43ff | 0xd000..=0xddff | 0xe000..=0xe7ff => {}
+            0..=0x43ff | 0x4500..=0x45ff | 0xd000..=0xddff | 0xe000..=0xe7ff => {}
             0x4600..=0x46ff if op & 0x87 != 0x87 => {} // MOV, not to PC
             0xf000..=0xffff => {}                      // BL prefix/suffix
             0x4700..=0x47ff if cpu.r[(op >> 3 & 15) as usize] & 1 != 0 => {} // Thumb BX
             0xb400..=0xb5ff | 0xbc00..=0xbdff if stable_stack(cpu, sys, op) => {}
-            _ if stable_load(cpu, op) => {}
+            _ if stable_load(cpu, sys, op) => {}
             _ => return,
         }
         step(cpu, sys);

@@ -39,6 +39,29 @@ pub const IRQ_HBLANK: u16 = 1 << 1;
 /// VCount match interrupt bit in IE/IF.
 pub const IRQ_VCOUNT: u16 = 1 << 2;
 
+/// A scanline borrows only the bus data it reads. This keeps the display
+/// controller in place through both halves of every scanline.
+struct DisplayMemory<'a> {
+    mem: &'a crate::memory::Memory,
+    regs: &'a [u16; super::IO_SIZE / 2],
+}
+
+impl DisplayMemory<'_> {
+    fn reg(&self, address: u32) -> u16 {
+        self.regs[address as usize / 2]
+    }
+}
+
+#[cfg(test)]
+impl System {
+    fn display_memory(&self) -> DisplayMemory<'_> {
+        DisplayMemory {
+            mem: &self.mem,
+            regs: &self.regs,
+        }
+    }
+}
+
 /// The display controller.
 #[derive(Default)]
 pub struct Video {
@@ -128,15 +151,15 @@ impl Video {
         self.output.fill(color565(0x7FFF));
     }
 
-    fn start_hdraw(&mut self, sys: &mut System, late: i64) {
-        self.hblank_next = true;
-        self.vcount = (self.vcount + 1) % VERTICAL_TOTAL;
-        sys.set_reg(io::VCOUNT, self.vcount);
-        if self.vcount < VERTICAL_PIXELS {
-            self.should_stall = true;
+    fn start_hdraw(sys: &mut System, late: i64) {
+        sys.video.hblank_next = true;
+        sys.video.vcount = (sys.video.vcount + 1) % VERTICAL_TOTAL;
+        sys.set_reg(io::VCOUNT, sys.video.vcount);
+        if sys.video.vcount < VERTICAL_PIXELS {
+            sys.video.should_stall = true;
         }
         let mut dispstat = sys.reg(io::DISPSTAT) & !DISPSTAT_HBLANK;
-        if self.vcount == dispstat >> 8 {
+        if sys.video.vcount == dispstat >> 8 {
             dispstat |= DISPSTAT_VCOUNT_MATCH;
             sys.set_reg(io::DISPSTAT, dispstat);
             if dispstat & DISPSTAT_VCOUNT_IRQ != 0 {
@@ -146,9 +169,9 @@ impl Video {
             dispstat &= !DISPSTAT_VCOUNT_MATCH;
             sys.set_reg(io::DISPSTAT, dispstat);
         }
-        match self.vcount {
+        match sys.video.vcount {
             0 => super::io::test_keypad_irq(sys),
-            VERTICAL_PIXELS => self.enter_vblank(sys, dispstat, late),
+            VERTICAL_PIXELS => Self::enter_vblank(sys, dispstat, late),
             x if x == VERTICAL_TOTAL - 1 => {
                 sys.set_reg(io::DISPSTAT, sys.reg(io::DISPSTAT) & !DISPSTAT_VBLANK)
             }
@@ -156,41 +179,44 @@ impl Video {
         }
     }
 
-    fn enter_vblank(&mut self, sys: &mut System, dispstat: u16, late: i64) {
+    fn enter_vblank(sys: &mut System, dispstat: u16, late: i64) {
         let dispstat = dispstat | DISPSTAT_VBLANK;
         sys.set_reg(io::DISPSTAT, dispstat);
-        self.renderer.finish_frame();
+        sys.video.renderer.finish_frame();
         dma::run_vblank(sys, -late);
         if dispstat & DISPSTAT_VBLANK_IRQ != 0 {
             sys.raise_irq(IRQ_VBLANK, late);
         }
-        self.frame_counter = self.frame_counter.wrapping_add(1);
-        self.frame_done = true;
+        sys.video.frame_counter = sys.video.frame_counter.wrapping_add(1);
+        sys.video.frame_done = true;
         sys.early_exit = true;
     }
 
-    fn start_hblank(&mut self, sys: &mut System, late: i64) {
-        self.hblank_next = false;
+    fn start_hblank(sys: &mut System, late: i64) {
+        sys.video.hblank_next = false;
         let dispstat = sys.reg(io::DISPSTAT) | DISPSTAT_HBLANK;
         sys.set_reg(io::DISPSTAT, dispstat);
-        if self.vcount < VERTICAL_PIXELS {
-            self.draw_scanline(sys);
+        if sys.video.vcount < VERTICAL_PIXELS {
+            sys.video.draw_scanline(&DisplayMemory {
+                mem: &sys.mem,
+                regs: &sys.regs,
+            });
             dma::run_hblank(sys, -late);
         }
-        if (2..VERTICAL_PIXELS + 2).contains(&self.vcount) {
+        if (2..VERTICAL_PIXELS + 2).contains(&sys.video.vcount) {
             dma::run_display_start(sys, -late);
         }
         if dispstat & DISPSTAT_HBLANK_IRQ != 0 {
             sys.raise_irq(IRQ_HBLANK, late - 6);
         }
-        self.should_stall = false;
+        sys.video.should_stall = false;
     }
 
-    fn draw_scanline(&mut self, sys: &System) {
+    fn draw_scanline(&mut self, sys: &DisplayMemory<'_>) {
         let y = self.vcount as usize;
         let renderer = &mut self.renderer;
         if y == 0 {
-            renderer.cache.begin_frame(&sys.mem);
+            renderer.cache.begin_frame(sys.mem);
         }
         let dispcnt = sys.reg(io::DISPCNT);
         if renderer.reuse_reset_row(y, dispcnt) {
@@ -221,21 +247,19 @@ pub fn tick(sys: &mut System, late: i64) {
 }
 
 pub(super) fn tick_after(sys: &mut System, late: i64, elapsed: i64) {
-    let mut video = std::mem::take(&mut sys.video);
     // An earlier event in this batch can already have charged a CPU
     // pipeline refill. Schedule relative to that clock, not the batch start.
-    let length = if video.hblank_next {
+    let length = if sys.video.hblank_next {
         HBLANK_LENGTH
     } else {
         HDRAW_LENGTH
     };
     sys.timeline.schedule(Event::Video, length - late, elapsed);
-    if video.hblank_next {
-        video.start_hblank(sys, late);
+    if sys.video.hblank_next {
+        Video::start_hblank(sys, late);
     } else {
-        video.start_hdraw(sys, late);
+        Video::start_hdraw(sys, late);
     }
-    sys.video = video;
 }
 
 impl Renderer {

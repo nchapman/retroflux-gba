@@ -289,10 +289,14 @@ impl Default for Cpu {
 /// loop. Inlining through the state test specializes fetch width and wait
 /// selection without assuming the mode stays fixed across instructions.
 pub fn run(cpu: &mut Cpu, sys: &mut System) {
+    // Keep each decoder in its own loop so the fetch and wait-state paths
+    // see a constant instruction width. An exception return can switch modes
+    // without reaching the event deadline.
     while cpu.cycles < cpu.next_event {
-        if cpu.thumb() {
+        while cpu.thumb() && cpu.cycles < cpu.next_event {
             t16::run_step::<true>(cpu, sys);
-        } else {
+        }
+        while !cpu.thumb() && cpu.cycles < cpu.next_event {
             a32::run_step::<true>(cpu, sys);
         }
     }

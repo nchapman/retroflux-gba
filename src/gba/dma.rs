@@ -337,8 +337,13 @@ pub(super) fn video_burst(sys: &mut System) -> bool {
     }
     let count = i64::from(ch.next_count - 1).min(1 + (until - 1) / cycles);
     let bytes = count as u32 * width;
-    let Some(value) = sys.dma_video_copy(source, dest, bytes, width) else {
+    let Some(data) = sys.copy_to_video(source, dest, bytes) else {
         return false;
+    };
+    let value = if width == 4 {
+        crate::memory::read_u32(data, bytes - 4)
+    } else {
+        u32::from(crate::memory::read_u16(data, bytes - 2)) * 0x1_0001
     };
     sys.bus = value;
     sys.dma.transfer_register = value;

@@ -1,7 +1,7 @@
 //! Tile lookup and per-pixel composition for tiled backgrounds and OBJ.
 mod tiled;
 
-use super::{ENABLED_MAX, Renderer, System, color565, io};
+use super::{DisplayMemory, ENABLED_MAX, Renderer, color565, io};
 use crate::gba::{HEIGHT, WIDTH};
 
 const OBJ: u16 = 1 << 4;
@@ -28,7 +28,7 @@ fn tile_index(data: &[u8], at: usize, x: usize, wide: bool, bank: usize) -> usiz
 }
 
 /// Mosaic groups screen pixels before scrolling or affine transformation.
-fn block_origin(sys: &System, ctrl: u16, x: usize, y: usize) -> (usize, usize) {
+fn block_origin(sys: &DisplayMemory<'_>, ctrl: u16, x: usize, y: usize) -> (usize, usize) {
     if ctrl & 0x40 == 0 {
         return (x, y);
     }
@@ -36,7 +36,7 @@ fn block_origin(sys: &System, ctrl: u16, x: usize, y: usize) -> (usize, usize) {
     (x - x % ((size & 15) + 1), y - y % ((size >> 4 & 15) + 1))
 }
 
-fn text(sys: &System, bg: u32, x: usize, y: usize, span_start: usize) -> Option<Pixel> {
+fn text(sys: &DisplayMemory<'_>, bg: u32, x: usize, y: usize, span_start: usize) -> Option<Pixel> {
     let ctrl = sys.reg(8 + 2 * bg);
     let (x, y) = block_origin(sys, ctrl, x, y);
     let scroll = usize::from(sys.reg(0x10 + 4 * bg));
@@ -75,7 +75,7 @@ fn text(sys: &System, bg: u32, x: usize, y: usize, span_start: usize) -> Option<
 }
 
 /// BG2 in mode 1 has a flat byte map, 8-bit texels and a square extent.
-fn affine_index(sys: &System, sx: i32, sy: i32) -> Option<u8> {
+fn affine_index(sys: &DisplayMemory<'_>, sx: i32, sy: i32) -> Option<u8> {
     let ctrl = sys.reg(0x0c);
     let side = 128_usize << (ctrl >> 14);
     let x = (sx >> 8) as usize;
@@ -92,7 +92,13 @@ fn affine_index(sys: &System, sx: i32, sy: i32) -> Option<u8> {
     Some(sys.mem.vram[at & 0xffff])
 }
 
-fn affine(sys: &System, sx: i32, sy: i32, screen_x: usize, phase: &mut usize) -> Option<Pixel> {
+fn affine(
+    sys: &DisplayMemory<'_>,
+    sx: i32,
+    sy: i32,
+    screen_x: usize,
+    phase: &mut usize,
+) -> Option<Pixel> {
     // Only an in-bounds sample starts a mosaic block, even if its
     // texel is transparent. Retry clipped samples at the next pixel.
     let Some(index) = affine_index(sys, sx, sy) else {
@@ -110,7 +116,7 @@ fn affine(sys: &System, sx: i32, sy: i32, screen_x: usize, phase: &mut usize) ->
 
 /// Bitmap BG2 uses the same affine coordinates as a tiled background,
 /// but clips to the page rather than wrapping through the map.
-fn bitmap(sys: &System, mode: u16, sx: i32, sy: i32) -> Option<Pixel> {
+fn bitmap(sys: &DisplayMemory<'_>, mode: u16, sx: i32, sy: i32) -> Option<Pixel> {
     let (width, height) = if mode == 5 { (160, 128) } else { (240, 160) };
     let (x, y) = ((sx >> 8) as usize, (sy >> 8) as usize);
     if x >= width || y >= height {
@@ -148,7 +154,7 @@ fn contains(bounds: u16, point: usize) -> bool {
     }
 }
 
-fn window(sys: &System, x: usize, y: usize, obj_window: bool) -> (u32, u16) {
+fn window(sys: &DisplayMemory<'_>, x: usize, y: usize, obj_window: bool) -> (u32, u16) {
     let display = sys.reg(io::DISPCNT);
     if display & 0xe000 == 0 {
         return (0, 0x3f);
@@ -164,7 +170,7 @@ fn window(sys: &System, x: usize, y: usize, obj_window: bool) -> (u32, u16) {
     (0, sys.reg(0x4a) >> if obj_window { 8 } else { 0 } & 63)
 }
 
-fn effect(sys: &System, top: Pixel, lower: Pixel, mask: u16) -> u16 {
+fn effect(sys: &DisplayMemory<'_>, top: Pixel, lower: Pixel, mask: u16) -> u16 {
     let ctrl = sys.reg(0x50);
     let target = ctrl & top.layer != 0 && mask & 32 != 0;
     let mode = ctrl >> 6 & 3;
@@ -307,7 +313,12 @@ fn object_lines(object: &[u8; 8]) -> impl Iterator<Item = usize> {
 }
 
 /// Return whether a translucent OBJ can force blending on this line.
-fn objects(sys: &System, y: usize, row: &mut [Sprite], objects: &mut ObjectRows) -> bool {
+fn objects(
+    sys: &DisplayMemory<'_>,
+    y: usize,
+    row: &mut [Sprite],
+    objects: &mut ObjectRows,
+) -> bool {
     row.fill(Sprite::default());
     let display = sys.reg(io::DISPCNT);
     if display & 0x1000 == 0 {
@@ -417,7 +428,7 @@ impl ObjectPixel {
 }
 
 impl Renderer {
-    pub(super) fn compose_line(&mut self, sys: &System, y: usize, mode: u16) {
+    pub(super) fn compose_line(&mut self, sys: &DisplayMemory<'_>, y: usize, mode: u16) {
         let translucent = objects(sys, y, &mut self.sprites, &mut self.object_rows);
         let indexed = match mode {
             0 | 1 => !self.has_mosaic(sys, mode),
@@ -438,13 +449,13 @@ impl Renderer {
         }
     }
 
-    fn has_mosaic(&self, sys: &System, mode: u16) -> bool {
+    fn has_mosaic(&self, sys: &DisplayMemory<'_>, mode: u16) -> bool {
         sys.reg(0x4c) & 0xff != 0
             && (0..4 - usize::from(mode))
                 .any(|bg| self.enabled[bg] == ENABLED_MAX && sys.reg(8 + bg as u32 * 2) & 0x40 != 0)
     }
 
-    fn compose_pixels(&mut self, sys: &System, y: usize, mode: u16) {
+    fn compose_pixels(&mut self, sys: &DisplayMemory<'_>, y: usize, mode: u16) {
         let backdrop = Pixel {
             color: half(&sys.mem.palette, 0),
             layer: BACKDROP,
@@ -515,6 +526,7 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gba::System;
 
     #[test]
     fn tiled_rows_match_scalar_composition_across_scroll_windows_and_blends() {
@@ -562,9 +574,9 @@ mod tests {
             for (i, sprite) in r.sprites.iter_mut().enumerate() {
                 sprite.translucent = sprite.index != 0 && translucent && i % 5 == 2;
             }
-            r.compose_pixels(&sys, y, mode);
+            r.compose_pixels(&sys.display_memory(), y, mode);
             let expected = r.row.clone();
-            r.compose_indexed(&sys, y, mode, translucent);
+            r.compose_indexed(&sys.display_memory(), y, mode, translucent);
             assert_eq!(r.row, expected, "line {y}");
         }
     }
@@ -603,9 +615,9 @@ mod tests {
                     renderer.sx = sx;
                     renderer.sy = sy << 8;
                     renderer.dx = dx;
-                    renderer.compose_line(&sys, 0, 4);
+                    renderer.compose_line(&sys.display_memory(), 0, 4);
                     let actual = renderer.row.clone();
-                    renderer.compose_pixels(&sys, 0, 4);
+                    renderer.compose_pixels(&sys.display_memory(), 0, 4);
                     assert_eq!(actual, renderer.row);
                 }
             }
@@ -621,11 +633,14 @@ mod tests {
         sys.set_reg(0x4c, 0x12); // 3 pixels wide, 2 lines high
         sys.mem.vram[2 * 8 + 1] = 1;
         sys.mem.palette[2] = 9;
-        assert_eq!(text(&sys, 0, 2, 1, 0).map(|p| p.color), Some(9));
-        assert!(text(&sys, 0, 3, 1, 0).is_none());
-        assert!(text(&sys, 0, 2, 2, 0).is_none());
+        assert_eq!(
+            text(&sys.display_memory(), 0, 2, 1, 0).map(|p| p.color),
+            Some(9)
+        );
+        assert!(text(&sys.display_memory(), 0, 3, 1, 0).is_none());
+        assert!(text(&sys.display_memory(), 0, 2, 2, 0).is_none());
         sys.set_reg(8, 0x180);
-        assert!(text(&sys, 0, 2, 1, 0).is_none());
+        assert!(text(&sys.display_memory(), 0, 2, 1, 0).is_none());
     }
 
     #[test]
@@ -635,10 +650,10 @@ mod tests {
         sys.mem.vram[0x10000] = 1;
         sys.mem.vram[0x801] = 2; // tile 512 at character base 3
         sys.set_reg(8, 0x10c);
-        assert!(text(&sys, 0, 0, 0, 0).is_none());
+        assert!(text(&sys.display_memory(), 0, 0, 0, 0).is_none());
         sys.mem.vram[0x801] = 1; // tile 256 in 8bpp
         sys.set_reg(8, 0x18c);
-        assert!(text(&sys, 0, 0, 0, 0).is_none());
+        assert!(text(&sys.display_memory(), 0, 0, 0, 0).is_none());
     }
 
     #[test]
@@ -659,7 +674,7 @@ mod tests {
         sys.mem.palette[4] = 9;
         let mut renderer = Renderer::new();
         renderer.enabled[0] = ENABLED_MAX;
-        renderer.compose_line(&sys, 0, 0);
+        renderer.compose_line(&sys.display_memory(), 0, 0);
         assert_eq!(renderer.row[23], color565(7));
         assert_eq!(renderer.row[24], color565(9));
         assert_eq!(renderer.row[29], color565(9));
@@ -691,7 +706,12 @@ mod tests {
         sys.mem.vram[0x10003] = 0x10;
         sys.mem.palette[514] = 7;
         let mut row = [Sprite::default(); WIDTH];
-        objects(&sys, 1, &mut row, &mut ObjectRows::default());
+        objects(
+            &sys.display_memory(),
+            1,
+            &mut row,
+            &mut ObjectRows::default(),
+        );
         let color = |x: usize| row[x].pixel(&sys.mem.palette).map(|p| p.color);
         assert_eq!(color(0), None);
         assert_eq!(color(3), Some(7));
@@ -716,7 +736,12 @@ mod tests {
         sys.mem.palette[514] = 7;
         sys.mem.palette[516] = 9;
         let mut row = [Sprite::default(); WIDTH];
-        objects(&sys, 0, &mut row, &mut ObjectRows::default());
+        objects(
+            &sys.display_memory(),
+            0,
+            &mut row,
+            &mut ObjectRows::default(),
+        );
         assert_eq!(
             row[0].pixel(&sys.mem.palette).map(|p| (p.color, p.order)),
             Some((7, 0))
@@ -739,14 +764,14 @@ mod tests {
         let mut renderer = Renderer::new();
         renderer.enabled[2] = ENABLED_MAX;
         renderer.sx = -256;
-        renderer.compose_line(&sys, 0, 1);
+        renderer.compose_line(&sys.display_memory(), 0, 1);
         assert_eq!(renderer.row[0], 0);
         assert_eq!(&renderer.row[1..4], &[color565(7); 3]);
         assert_eq!(&renderer.row[4..7], &[color565(9); 3]);
 
         sys.mem.vram[0] = 0;
         sys.mem.vram[1] = 1;
-        renderer.compose_line(&sys, 0, 1);
+        renderer.compose_line(&sys.display_memory(), 0, 1);
         assert_eq!(&renderer.row[1..4], &[0; 3]);
         assert_eq!(renderer.row[4], color565(9));
     }
@@ -766,13 +791,13 @@ mod tests {
         renderer.dx = 0;
         renderer.dy = 256;
         renderer.dmy = 0;
-        renderer.compose_line(&sys, 1, 1);
+        renderer.compose_line(&sys.display_memory(), 1, 1);
         assert_eq!(
             &renderer.row[..4],
             &[color565(9), color565(9), color565(9), 0]
         );
         sys.set_reg(0x4c, 0x11);
-        renderer.compose_line(&sys, 1, 1);
+        renderer.compose_line(&sys.display_memory(), 1, 1);
         assert_eq!(&renderer.row[..2], &[color565(9), 0]);
     }
 }

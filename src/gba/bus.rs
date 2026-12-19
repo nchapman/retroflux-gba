@@ -313,7 +313,8 @@ impl System {
     fn linear_block(&mut self, cpu: &mut Cpu, address: u32, list: u16, load: bool) -> bool {
         let first = list.trailing_zeros() as usize;
         let count = list.count_ones() as usize;
-        if first + count != 16 - list.leading_zeros() as usize || (!load && list & 0x8000 != 0) {
+        let sparse = first + count != 16 - list.leading_zeros() as usize;
+        if (!load && list & 0x8000 != 0) || (sparse && address >> 24 != 3) {
             return false;
         }
         let region = address >> 24;
@@ -330,6 +331,20 @@ impl System {
         let Some(data) = memory.get_mut(offset..offset + 4 * count) else {
             return false;
         };
+        // Stack saves often append LR or PC to a range of low registers.
+        if sparse {
+            let mut pending = list;
+            for word in data.as_chunks_mut::<4>().0 {
+                let reg = &mut cpu.r[pending.trailing_zeros() as usize];
+                pending &= pending - 1;
+                if load {
+                    *reg = u32::from_le_bytes(*word);
+                } else {
+                    *word = reg.to_le_bytes();
+                }
+            }
+            return true;
+        }
         let regs = &mut cpu.r[first..first + count];
         if load {
             for (reg, word) in regs.iter_mut().zip(data.as_chunks::<4>().0) {
@@ -389,6 +404,9 @@ impl System {
             }
             return read_u32(&self.mem.rom, offset as u32);
         }
+        if cpu.active_region == 0 {
+            return read_u32(&self.mem.bios, offset as u32);
+        }
         self.fetch_other(cpu, offset)
     }
 
@@ -399,7 +417,6 @@ impl System {
         // retain the upper half of the word in the pipeline.
         let bytes = match cpu.active_region {
             2 => &mem.ewram,
-            0 => &mem.bios,
             5 => &mem.palette,
             6 => return Self::read_vram_code(mem, offset, cpu.thumb()),
             7 => &mem.oam,
@@ -810,15 +827,9 @@ impl System {
         self.access8(cpu, address).0 as u8
     }
 
-    /// Copy a contiguous DMA span, returning the last bus value. Keep
-    /// mirror crossings, out-of-image reads and EEPROM on the ordinary bus path.
-    pub(super) fn dma_video_copy(
-        &mut self,
-        source: u32,
-        dest: u32,
-        bytes: u32,
-        width: u32,
-    ) -> Option<u32> {
+    /// Copy an aligned DMA or firmware span and return the transferred data.
+    /// Mirror crossings, out-of-image reads and EEPROM need the ordinary bus path.
+    pub(super) fn copy_to_video(&mut self, source: u32, dest: u32, bytes: u32) -> Option<&[u8]> {
         let (memory, offset) = match source >> 24 {
             2 => (&self.mem.ewram, source & (EWRAM_SIZE - 1)),
             3 => (&self.mem.iwram, source & (IWRAM_SIZE - 1)),
@@ -836,11 +847,7 @@ impl System {
         };
         let span = target.get_mut(offset as usize..(offset + bytes) as usize)?;
         self.video.renderer.store(span, 0, data);
-        Some(if width == 4 {
-            read_u32(data, bytes - 4)
-        } else {
-            u32::from(read_u16(data, bytes - 2)) * 0x1_0001
-        })
+        Some(data)
     }
 
     /// 32-bit write without cycle accounting; returns the region's wait.

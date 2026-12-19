@@ -188,6 +188,14 @@ impl Save {
         }
     }
 
+    /// A status read has no side effects, but programming finishes without
+    /// a scheduler event. Never fold across completion or clock a reply bit.
+    pub(crate) fn stable_serial_status(&self, now: i64, end: i64) -> bool {
+        !self.eeprom.blocks.is_empty()
+            && self.eeprom.remaining == 0
+            && (self.busy_until <= now || self.busy_until >= end)
+    }
+
     /// Four dummy zeroes precede each block, most significant bit first.
     /// Before detection the bus still returns ordinary ROM data.
     pub(super) fn read_serial(&mut self, now: i64) -> Option<u16> {

@@ -1,6 +1,6 @@
 //! The framebuffer already holds the last result for each scanline. Reuse it
 //! only with identical contributing memory, display registers and renderer latches.
-use super::{Renderer, System, layers::ObjectRows};
+use super::{DisplayMemory, Renderer, layers::ObjectRows};
 use crate::{
     gba::{HEIGHT, WIDTH},
     memory::Memory,
@@ -16,7 +16,7 @@ pub(super) struct RowKey {
 }
 
 impl RowKey {
-    pub(super) fn new(sys: &System, r: &Renderer) -> Self {
+    pub(super) fn new(sys: &DisplayMemory<'_>, r: &Renderer) -> Self {
         let mut registers = [0; 39];
         registers.copy_from_slice(&sys.regs[4..=0x54 / 2]);
         Self {
@@ -142,9 +142,8 @@ impl RowCache {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::gba::{
-        WIDTH,
+        System, WIDTH,
         video::{Video, color565},
     };
 
@@ -158,18 +157,18 @@ mod tests {
         for _ in 0..2 {
             video.renderer.finish_frame();
             video.vcount = 0;
-            video.draw_scanline(&sys);
+            video.draw_scanline(&sys.display_memory());
             assert_eq!(video.renderer.sy, 256);
             video.vcount = 1;
-            video.draw_scanline(&sys);
+            video.draw_scanline(&sys.display_memory());
             assert_eq!(video.output[WIDTH], color565(2));
         }
         video.renderer.finish_frame();
         video.vcount = 0;
-        video.draw_scanline(&sys);
+        video.draw_scanline(&sys.display_memory());
         video.renderer.store(&mut sys.mem.vram, 2 * WIDTH, &[3]);
         video.vcount = 1;
-        video.draw_scanline(&sys);
+        video.draw_scanline(&sys.display_memory());
         assert_eq!(video.output[WIDTH], color565(3));
     }
 
@@ -191,7 +190,7 @@ mod tests {
             sys.set_reg(0x10, x);
             sys.set_reg(0x12, y);
             video.vcount = 0;
-            video.draw_scanline(sys);
+            video.draw_scanline(&sys.display_memory());
             video.output[0]
         };
         assert_eq!(draw(&mut sys, 0, 0), color565(1));
@@ -222,7 +221,7 @@ mod tests {
         for color in [7, 19, 0] {
             video.renderer.finish_frame();
             sys.mem.palette[512 + 2 * 0xf1] = color;
-            video.draw_scanline(&sys);
+            video.draw_scanline(&sys.display_memory());
             assert_eq!(
                 [video.output[0], video.output[8]],
                 [color565(u16::from(color)); 2]
@@ -249,7 +248,7 @@ mod tests {
             video.renderer.finish_frame();
             for line in [0, 16] {
                 video.vcount = line;
-                video.draw_scanline(&sys);
+                video.draw_scanline(&sys.display_memory());
             }
             assert_eq!(
                 [video.output[0], video.output[16 * WIDTH]],
@@ -273,7 +272,7 @@ mod tests {
                     .renderer
                     .write_register(0, if blank { 0x80 } else { 0 }),
             );
-            video.draw_scanline(&sys);
+            video.draw_scanline(&sys.display_memory());
             assert_eq!(video.output[0], color565(expected));
         }
     }
