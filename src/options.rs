@@ -166,6 +166,31 @@ mod tests {
     }
 
     #[test]
+    fn irq_wait_reloads_a_flag_changed_by_dma_after_the_load() {
+        // Mark the exit (movs r4,#1) and park until VBlank.
+        let code = [IRQ_WAIT, &[0x2401, 0xe7fe]].concat();
+        for policy in ["Don't Remove", "Remove Known"] {
+            let mut gba = poller(&code, policy);
+            let (cpu, sys) = (&mut gba.cpu, &mut gba.sys);
+            sys.write16(cpu, 0x0300_0200, 1);
+            sys.dma.write_sad(3, 0x0300_0200);
+            sys.dma.write_dad(3, cpu.r[2]);
+            sys.dma.write_count(3, 1);
+            sys.dma_write_control(3, 0xa000, cpu);
+            // HBlank at the first taken branch: the second LDRH starts
+            // before DMA, but the one-shot channel is off by the next BEQ.
+            for _ in 0..4 {
+                arm::step(cpu, sys);
+            }
+            sys.timeline
+                .schedule(crate::timeline::Event::Video, cpu.cycles, 0);
+            gba.run_frame();
+            assert_eq!(gba.sys.read16(&gba.cpu, 0x0300_0100), 1);
+            assert_eq!(gba.cpu.r[4], 1, "{policy}");
+        }
+    }
+
+    #[test]
     fn irq_wait_must_keep_polling_when_dma_crosses_into_iwram() {
         let mut gba = poller(IRQ_WAIT, "Remove Known");
         let (cpu, sys) = (&mut gba.cpu, &mut gba.sys);

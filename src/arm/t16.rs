@@ -656,6 +656,9 @@ fn ram_poll(cpu: &mut Cpu, sys: &mut System, target: u32) -> Option<([u32; 8], u
         // Require a recurring wakeup, not merely an unmasked interrupt.
         || sys.reg(io::IE) & 1 == 0
         || sys.reg(io::DISPSTAT) & 8 == 0
+        // Check before remembering a poll: a one-shot DMA can change the
+        // flag after the next load and disable itself before the branch.
+        || sys.dma.may_write_work_ram()
     {
         return None;
     }
@@ -666,7 +669,6 @@ fn ram_poll(cpu: &mut Cpu, sys: &mut System, target: u32) -> Option<([u32; 8], u
     if (target + 2..cpu.r[PC] - 4)
         .step_by(2)
         .any(|pc| sys.fetch(cpu, pc) >= 0x4400)
-        || sys.dma.may_write_work_ram()
     {
         return None;
     }
