@@ -430,6 +430,9 @@ impl Gba {
 }
 
 #[cfg(test)]
+mod deadlines;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -135,9 +135,16 @@ mise run lab -- diff --reference "$REFERENCE" --candidate "$CANDIDATE" \
 | `mgba_allow_opposing_directions` | `no`, `yes` | Like the pinned frontend, apply the preference to keypad reads on the first live option update, not initial load. |
 | `mgba_idle_optimization` | `Remove Known`, `Don't Remove` | Reload required. The former recognizes some interrupt waits; the latter keeps the CPU spinning. |
 
-`Remove Known` is not a cartridge database. Two F-Zero recordings outside
-acceptance differ in audio with this default but match with `Don't Remove`
-on both sides. `Detect and Remove`, external BIOS boot/skip, Game Boy Player
+`Remove Known` is not a cartridge database. Five F-Zero recordings outside
+acceptance match video and AV timing but diverge in audio at the default:
+both Maximum Velocity inputs first differ at frame 244, left sample 298
+(reference 0, candidate 6); all three GP Legend inputs at frame 423, left
+sample 98 (134 vs 133). With `Don't Remove` on **both** sides all five
+match. On a 1,920-frame input per title, comparing the two policies within
+each core changed only the candidate's audio. This narrows the investigation
+to idle recognition; it doesn't justify changing the acceptance settings.
+
+`Detect and Remove`, external BIOS boot/skip, Game Boy Player
 forcing and the solar sensor are not supported. GB model, palette, palette
 preset and SGB border options don't apply to this GBA-only core.
 
