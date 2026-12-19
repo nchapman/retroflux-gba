@@ -628,6 +628,12 @@ fn repeat_stable_wait(cpu: &mut Cpu, sys: &mut System) {
 #[inline(never)]
 fn ram_poll(cpu: &mut Cpu, sys: &mut System, target: u32) -> Option<([u32; 8], u32, u32)> {
     use crate::gba::io;
+    // The fetch window is latched. A wrapped PC or a branch out of this
+    // region does not describe a contiguous loop in the current ROM.
+    let region = u32::from(cpu.active_region);
+    if cpu.r[PC] >> 24 != region || target >> 24 != region {
+        return None;
+    }
     // A flag wait masks a RAM value, compares the result with zero and
     // branches back while clear. Ordinary delay loops must keep spinning.
     let compare = sys.fetch(cpu, cpu.r[PC] - 6);
@@ -660,11 +666,7 @@ fn ram_poll(cpu: &mut Cpu, sys: &mut System, target: u32) -> Option<([u32; 8], u
     if (target + 2..cpu.r[PC] - 4)
         .step_by(2)
         .any(|pc| sys.fetch(cpu, pc) >= 0x4400)
-        || sys
-            .dma
-            .channel
-            .iter()
-            .any(|ch| ch.reg & 0x8000 != 0 && matches!(ch.next_dest >> 24, 2 | 3))
+        || sys.dma.may_write_work_ram()
     {
         return None;
     }

@@ -8,7 +8,7 @@ mod noise;
 mod pulse;
 mod wave;
 
-pub(super) const SEQUENCER_INTERVAL: i64 = CPU_HZ / 512;
+pub(crate) const SEQUENCER_INTERVAL: i64 = CPU_HZ / 512;
 
 /// CPU clock rate in hertz.
 pub const CPU_HZ: i64 = 16_777_216;
@@ -59,7 +59,10 @@ crate::state::record!(Audio {
 
 impl Audio {
     pub(crate) fn valid_at(&self, now: i64) -> bool {
-        self.next_dac.abs_diff(now) <= 2 * SAMPLE_INTERVAL as u64 && self.noise.valid_at(now)
+        // The startup callback publishes a pair without checking capacity.
+        (now >= SAMPLE_INTERVAL || self.channels[0].available() < CAPACITY)
+            && self.next_dac.abs_diff(now) <= 2 * SAMPLE_INTERVAL as u64
+            && self.noise.valid_at(now)
     }
 
     pub(super) fn write_psg(&mut self, time: i64, address: u32, value: u8) {
@@ -258,6 +261,17 @@ impl Audio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_cannot_restore_an_already_full_filter_queue() {
+        let mut audio = Audio::default();
+        // The time-zero callback adds a pair before the normal capacity
+        // check. A full queue here would overrun the filter on first drain.
+        for _ in 0..(CAPACITY + BLOCK_SAMPLES) / 2 {
+            audio.sample(0, 512, 0);
+        }
+        assert!(!audio.valid_at(0));
+    }
 
     #[test]
     fn finer_dac_reuses_unwritten_slots_before_the_bias_change() {

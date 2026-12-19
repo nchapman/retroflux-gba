@@ -107,7 +107,7 @@ crate::state::record!(Cpu {
     r, banks, poll, cpsr, privilege, spsr, prefetch, active_region, active_mask, active_offset,
     cycles, next_event, halted,
 } check |c| c.privilege <= 0x1f
-    && (0..=i64::from(i32::MAX)).contains(&c.cycles)
+    && (0..=0x10000).contains(&c.cycles)
     && (-0x10000..=0x10000).contains(&c.next_event));
 
 impl Cpu {

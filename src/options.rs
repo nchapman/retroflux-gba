@@ -154,4 +154,31 @@ mod tests {
             assert_eq!(cpu.halted, sleep, "{policy}");
         }
     }
+
+    #[test]
+    fn idle_probe_rejects_a_wrapped_pc_even_with_a_latched_rom_window() {
+        let mut gba = poller(IRQ_WAIT, "Remove Known");
+        gba.cpu.r[arm::PC] = 0xffff_fffe;
+        gba.cpu.prefetch[0] = 0xd0fb;
+        gba.cpu.cpsr |= arm::FLAG_Z;
+        arm::step(&mut gba.cpu, &mut gba.sys);
+        assert!(!gba.cpu.halted);
+    }
+
+    #[test]
+    fn irq_wait_must_keep_polling_when_dma_crosses_into_iwram() {
+        let mut gba = poller(IRQ_WAIT, "Remove Known");
+        let (cpu, sys) = (&mut gba.cpu, &mut gba.sys);
+        cpu.r[2] = 0x0300_7ffe;
+        // HBlank DMA writes first to DISPCNT, then to the watched flag via
+        // the last IWRAM mirror. It need not raise a wakeup IRQ.
+        sys.dma.write_sad(3, 0x0200_0000);
+        sys.dma.write_dad(3, 0x0400_0000);
+        sys.dma.write_count(3, 2);
+        sys.dma_write_control(3, 0xa020, cpu);
+        for _ in 0..8 {
+            arm::step(cpu, sys);
+        }
+        assert!(!cpu.halted);
+    }
 }

@@ -111,3 +111,70 @@ fn fresh_native_session_resumes_the_audio_queue_and_drain_average() {
     }
     assert_eq!(a.capture_state().unwrap(), b.capture_state().unwrap());
 }
+
+#[test]
+fn checksummed_snapshots_cannot_force_unbounded_device_catch_up() {
+    let load = || Core::load(Content::Bytes(&[0; 256])).unwrap();
+    let mut live = load();
+    live.machine.run_frame();
+    let before = snapshot(&live);
+    let mut reject = |change: fn(&mut gba::Gba)| {
+        let mut invalid = load();
+        change(&mut invalid.machine);
+        assert!(live.unserialize(&snapshot(&invalid)).is_err());
+        assert_eq!(snapshot(&live), before);
+    };
+    reject(|m| m.cpu.cycles = i64::from(i32::MAX));
+    reject(|m| m.sys.timeline.schedule(Event::Video, 1 << 26, 0));
+    reject(|m| m.sys.timeline.schedule(Event::Audio, -(1 << 26), 0));
+    reject(|m| {
+        m.sys.write32(&mut m.cpu, 0x0400_0100, 0x0080_ffff);
+        m.sys.timeline.schedule(Event::Timer0, -(1 << 26), 0);
+    });
+}
+
+#[test]
+fn restore_rejects_an_active_dma_with_a_different_bus_deadline() {
+    let mut core = Core::load(Content::None).unwrap();
+    let before = snapshot(&core);
+    let mut pending = Core::load(Content::None).unwrap();
+    let gba = &mut pending.machine;
+    gba.sys.write32(&mut gba.cpu, 0x0400_00dc, 0x8400_0002);
+    gba.sys.dma.channel[3].when += 1;
+    assert!(core.unserialize(&snapshot(&pending)).is_err());
+    assert_eq!(snapshot(&core), before);
+}
+
+#[test]
+fn rejected_states_keep_the_cartridge_battery_and_replay_intact() {
+    // Same header and size, different last byte outside the header.
+    let rom = [0; 257];
+    let mut other = rom;
+    other[256] = 1;
+    // Exercise the Emulator directly: a TestHost session is terminal after
+    // an error, even when the underlying core has not been mutated.
+    let mut a = Core::load(Content::Bytes(&rom)).unwrap();
+    let b = Core::load(Content::Bytes(&other)).unwrap();
+    let mut battery = vec![0xff; a.save_ram_bytes()];
+    battery[0] = 0x55;
+    battery[0x1ffff] = 0x33;
+    let cells = std::cell::Cell::from_mut(battery.as_mut_slice()).as_slice_of_cells();
+    a.machine.sys.mem.save.import(cells).unwrap();
+    a.machine.run_frame();
+    let before = snapshot(&a);
+    let mut long = before.clone();
+    long.push(0);
+    for invalid in [snapshot(&b).as_slice(), &[], &before[..HEADER], &long] {
+        assert!(a.unserialize(invalid).is_err());
+        assert_eq!(snapshot(&a), before);
+        cells[0].set(0);
+        cells[0x1ffff].set(0);
+        a.machine.sys.mem.save.export(cells);
+        assert_eq!((cells[0].get(), cells[0x1ffff].get()), (0x55, 0x33));
+    }
+    a.machine.run_frame();
+    let next = snapshot(&a);
+    a.unserialize(&before).unwrap();
+    a.machine.run_frame();
+    assert_eq!(snapshot(&a), next);
+}

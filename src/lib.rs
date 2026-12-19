@@ -216,8 +216,10 @@ impl Emulator for Core {
                 pressed |= key;
             }
         }
+        if !self.machine.sys.mem.rom.is_empty() {
+            self.machine.sys.mem.save.import(frame.save_ram())?;
+        }
         self.machine.set_keys(pressed);
-        self.machine.sys.mem.save.import(frame.save_ram());
         self.machine.run_frame();
         self.machine.sys.mem.save.export(frame.save_ram());
         frame.present_rgb565(

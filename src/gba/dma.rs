@@ -133,6 +133,21 @@ impl Dma {
         self.channel[channel].reg
     }
 
+    // A non-interrupting DMA can change a polled flag without waking the
+    // CPU. Include adjacent regions when the destination steps toward RAM;
+    // repeated transfers can cross a boundary on a later trigger.
+    pub(crate) fn may_write_work_ram(&self) -> bool {
+        self.channel.iter().any(|ch| {
+            ch.reg & REG_ENABLE != 0
+                && match ch.next_dest >> 24 {
+                    2 | 3 => true,
+                    1 => matches!(dest_control(ch.reg), 0 | 3),
+                    4 => dest_control(ch.reg) == 1,
+                    _ => false,
+                }
+        })
+    }
+
     /// Cycles from now until the first element of the armed channel, if any.
     pub fn first_element(&self, sys: &System) -> Option<i64> {
         self.active
@@ -572,6 +587,59 @@ mod tests {
             dma.write_control(index, REG_ENABLE, &mut sys, 0);
             assert_eq!(dma.channel[index].next_count, expected);
             assert_eq!(dma.first_element(&sys), Some(DMA_START_DELAY));
+        }
+    }
+
+    #[test]
+    fn hblank_sees_the_same_partial_scanline_with_burst_and_scalar_dma() {
+        use crate::gba::video::color565;
+        // pending_copy has written pixel 0; pixel 1 is due now, and the
+        // rest cost two cycles each. Video wins a tie with the next pixel.
+        for deadline in 3..=13 {
+            let setup = || {
+                let mut gba = pending_copy(0x0300_0000, 0x0600_0000, 0);
+                gba.sys.mem.vram[2..64].fill(0);
+                gba.sys.video.vcount = 0;
+                gba.sys.write16(&mut gba.cpu, 0x0400_0000, 0x0403);
+                gba.sys.timeline.schedule(Event::Video, deadline, 0);
+                gba
+            };
+            let mut burst = setup();
+            let mut scalar = setup();
+            for (gba, batch) in [(&mut burst, true), (&mut scalar, false)] {
+                let mut event = Event::Dma;
+                loop {
+                    if batch || event != Event::Dma {
+                        gba.handle_event(event, 0);
+                    } else {
+                        gba.sys.dma_service(&mut gba.cpu, 0);
+                    }
+                    if event == Event::Video {
+                        break;
+                    }
+                    let clock = &mut gba.sys.timeline;
+                    clock.advance(clock.next(0).unwrap());
+                    let (next, late) = clock.pop_due().unwrap();
+                    assert_eq!(late, 0);
+                    event = next;
+                }
+            }
+            assert_eq!(burst.sys.timeline.now(), scalar.sys.timeline.now());
+            assert_eq!(burst.sys.timeline.next(0), scalar.sys.timeline.next(0));
+            assert_eq!(burst.sys.dma, scalar.sys.dma);
+            assert_eq!(burst.sys.bus, scalar.sys.bus);
+            assert_eq!(burst.sys.mem.vram, scalar.sys.mem.vram);
+            assert_eq!(burst.sys.video.output, scalar.sys.video.output);
+            let pixels = 1 + (deadline as usize).div_ceil(2);
+            let row = &burst.sys.video.output;
+            assert_eq!(
+                row[pixels - 1],
+                color565(crate::memory::read_u16(
+                    &burst.sys.mem.iwram,
+                    2 * (pixels as u32 - 1)
+                ))
+            );
+            assert_eq!(row[pixels], 0);
         }
     }
 }

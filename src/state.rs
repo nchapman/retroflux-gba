@@ -187,6 +187,21 @@ record!(gba::dma::Dma { channel, active, transfer_register } check |d| d.active.
 
 fn valid_devices(sys: &gba::System) -> bool {
     let now = sys.timeline.now();
+    // A periodic event can pick up the two cycles of a coincident IRQ
+    // refill. Timer-scale gaps here would starve the display or mixer.
+    for (event, period) in [
+        (Event::Video, gba::video::HDRAW_LENGTH),
+        (Event::Audio, gba::audio::SAMPLE_INTERVAL),
+        (Event::Sequencer, gba::audio::SEQUENCER_INTERVAL),
+    ] {
+        if sys
+            .timeline
+            .until(event, 0)
+            .is_none_or(|delay| delay > period + 2)
+        {
+            return false;
+        }
+    }
     let timers = [Event::Timer0, Event::Timer1, Event::Timer2, Event::Timer3];
     for (event, timer) in timers.into_iter().zip(sys.timers.timer) {
         let clocked = timer.flags & 0x84 == 0x80;
@@ -197,7 +212,7 @@ fn valid_devices(sys: &gba::System) -> bool {
         }
     }
     let active = sys.dma.active;
-    active.is_some() == sys.timeline.is_scheduled(Event::Dma)
+    sys.dma.first_element(sys) == sys.timeline.until(Event::Dma, 0)
         && (!sys.cpu_blocked || active.is_some())
 }
 

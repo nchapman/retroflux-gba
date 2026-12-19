@@ -953,3 +953,26 @@ fn contiguous_blocks_match_sparse_transfers_across_mirrors() {
         }
     }
 }
+
+#[test]
+fn block_store_of_pc_wraps_the_pipeline_offset() {
+    use native_retroflux_gba::gba::Block;
+    for list in [0, 1 << arm::PC] {
+        let mut gba = rom(&[]);
+        gba.cpu.r[arm::PC] = 0xffff_fffc;
+        gba.sys
+            .transfer_block(&mut gba.cpu, 0x0300_0000, list, Block::STM, &mut 0);
+        assert_eq!(gba.sys.read32(&gba.cpu, 0x0300_0000), 0);
+    }
+}
+
+#[test]
+fn unmapped_branch_does_not_reuse_a_large_cartridge_wait_table() {
+    // 0xff is also the invalid-window sentinel. With a large image the
+    // low 25 bits of the target can be a valid ROM offset, but not a PC.
+    let mut gba = Gba::new(vec![0; 0x0100_0004]);
+    gba.cpu.jump(&mut gba.sys, 0x1000_0000);
+    gba.cpu.jump(&mut gba.sys, 0xff00_0000);
+    assert_eq!(gba.sys.code_waits(&gba.cpu), (0, 0));
+    assert_eq!(gba.sys.region_nonseq32(gba.cpu.active_region), 0);
+}

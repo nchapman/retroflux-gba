@@ -78,7 +78,9 @@ impl crate::state::Field for Timeline {
             let index = event as usize;
             if pending[index] {
                 let when = self.deadlines[index];
-                if when.abs_diff(self.now) > 1 << 27 {
+                // Snapshots are taken between event batches. The CPU may
+                // owe cycles, but the timeline itself has drained past work.
+                if when < self.now || when - self.now > 1 << 27 {
                     return Err("invalid device deadline".into());
                 }
                 self.schedule_at(event, when);

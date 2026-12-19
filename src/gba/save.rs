@@ -1,5 +1,5 @@
-//! DMA3 packets select serial EEPROM. On the parallel bus, a first write to
-//! the Flash unlock address selects Flash; ordinary SRAM writes are data.
+//! Use aligned library tags before falling back to bus detection. DMA3 packets
+//! select serial EEPROM; the parallel bus distinguishes Flash unlocks from SRAM.
 
 /// Serial EEPROM, SRAM or command-driven Flash storage for one cartridge.
 #[derive(Debug, Default)]
@@ -106,7 +106,8 @@ impl Save {
     // bus traffic: stray parallel writes can precede the first serial packet,
     // and software can query the Flash ID before switching banks.
     pub(super) fn detect_backup(&mut self, rom: &[u8]) {
-        let mut marked = false;
+        let mut sram = false;
+        let mut flash = false;
         for offset in (0..rom.len()).step_by(4) {
             if !matches!(rom[offset], b'E' | b'F' | b'S') {
                 continue;
@@ -125,13 +126,15 @@ impl Save {
                 self.select(Device::Eeprom);
                 return;
             }
-            marked |= has_version(b"SRAM_V")
-                || has_version(b"SRAM_F_V")
-                || has_version(b"FLASH_V")
-                || has_version(b"FLASH512_V");
+            sram |= has_version(b"SRAM_V") || has_version(b"SRAM_F_V");
+            flash |= has_version(b"FLASH_V") || has_version(b"FLASH512_V");
         }
-        if !marked {
-            self.device = Device::Unmarked;
+        match (sram, flash) {
+            (true, false) => self.select(Device::Sram),
+            (false, true) => self.select(Device::Flash),
+            (false, false) => self.device = Device::Unmarked,
+            // Conflicting parallel libraries still need a bus transaction.
+            (true, true) => self.device = Device::Unknown,
         }
     }
 
@@ -142,14 +145,17 @@ impl Save {
         }
     }
 
-    pub(crate) fn import(&mut self, bytes: &[std::cell::Cell<u8>]) {
-        if bytes.is_empty() {
-            return;
+    pub(crate) fn import(&mut self, bytes: &[std::cell::Cell<u8>]) -> Result<(), &'static str> {
+        // The protocol can index either Flash bank regardless of how many
+        // bytes the guest has used so far. Never accept a partial mirror.
+        if bytes.len() != BATTERY_BYTES {
+            return Err("wrong GBA battery size");
         }
-        self.data.resize(bytes.len(), 0xff);
+        self.data.resize(BATTERY_BYTES, 0xff);
         for (byte, cell) in self.data.iter_mut().zip(bytes) {
             *byte = cell.get();
         }
+        Ok(())
     }
 
     pub(crate) fn export(&self, bytes: &[std::cell::Cell<u8>]) {
@@ -389,7 +395,7 @@ mod tests {
         restored
             .read_field(&mut retroflux_state::Reader::new(&bytes))
             .unwrap();
-        restored.import(battery);
+        restored.import(battery).unwrap();
         restored
     }
 
@@ -462,7 +468,7 @@ mod tests {
             if tag.is_empty() {
                 let battery = vec![Cell::new(0xff); BATTERY_BYTES];
                 battery[0].set(1);
-                save.import(&battery);
+                save.import(&battery).unwrap();
             }
             write_test_pattern(save, 4);
             assert_eq!(save.read(0x1200, 1), 3);
@@ -528,7 +534,7 @@ mod tests {
         assert!(battery[24..32].iter().map(Cell::get).eq(*b"block 03"));
 
         let mut cold = Save::default();
-        cold.import(&battery);
+        cold.import(&battery).unwrap();
         send(&mut cold, 0xc3 << 1, 9);
         for _ in 0..4 {
             assert_eq!(cold.read_serial(0), Some(0));
@@ -551,5 +557,90 @@ mod tests {
         save.write(0x0e00_5555, 0xaa, 1);
         assert_eq!(save.read(0x0e00_5555, 2), 0xaa);
         assert_eq!(save.read(0x0e00_5556, 2), 0xff);
+    }
+
+    #[test]
+    fn marked_sram_keeps_a_first_byte_that_looks_like_a_flash_unlock() {
+        for marker in [b"SRAM_V112".as_slice(), b"SRAM_F_V102"] {
+            let mut rom = unmarked_cartridge();
+            rom.extend_from_slice(marker);
+            let mut gba = crate::gba::Gba::new(rom);
+            let save = &mut gba.sys.mem.save;
+            save.write(0x5555, 0xaa, 0);
+            save.write(0x2aaa, 0x55, 0);
+            save.write(0x5555, 0x90, 0);
+            assert_eq!(save.read(0x5555, 0), 0x90);
+            assert_eq!(save.read(0x2aaa, 0), 0x55);
+        }
+    }
+
+    #[test]
+    fn marked_flash_array_read_does_not_turn_later_commands_into_sram_writes() {
+        for marker in [b"FLASH_V123".as_slice(), b"FLASH512_V130"] {
+            let mut rom = unmarked_cartridge();
+            rom.extend_from_slice(marker);
+            let mut gba = crate::gba::Gba::new(rom);
+            let battery = vec![Cell::new(0xff); BATTERY_BYTES];
+            battery[0x5555].set(0x42);
+            let save = &mut gba.sys.mem.save;
+            save.import(&battery).unwrap();
+            assert_eq!(save.read(0x5555, 0), 0x42);
+            save.write(0x5555, 0xaa, 0);
+            save.write(0x2aaa, 0x55, 0);
+            save.write(0x5555, 0x90, 0);
+            assert_eq!(save.read(0, 1), 0x32);
+            save.export(&battery);
+            assert_eq!(battery[0x5555].get(), 0x42);
+            assert_eq!(battery[0x2aaa].get(), 0xff);
+        }
+    }
+
+    #[test]
+    fn malformed_battery_lengths_never_replace_the_live_mirror() {
+        let mut save = Save::default();
+        save.write(0xffff, 0x42, 0);
+        for len in [0, 1, BATTERY_BYTES - 1, BATTERY_BYTES + 1] {
+            let cells = vec![Cell::new(0); len];
+            assert!(save.import(&cells).is_err());
+            assert_eq!(save.read(0xffff, 1), 0x42);
+            assert_eq!(save.data.len(), BATTERY_BYTES);
+        }
+    }
+
+    #[test]
+    fn truncated_and_unaligned_parallel_markers_do_not_force_a_device() {
+        for tag in [b"SRAM_F_V102".as_slice(), b"FLASH512_V130"] {
+            for length in 0..tag.len() {
+                let mut rom = unmarked_cartridge();
+                rom.extend_from_slice(&tag[..length]);
+                let mut save = Save::default();
+                save.detect_backup(&rom);
+                assert_eq!(save.device, Device::Unmarked);
+            }
+            let mut rom = unmarked_cartridge();
+            rom.push(0);
+            rom.extend_from_slice(tag);
+            let mut save = Save::default();
+            save.detect_backup(&rom);
+            assert_eq!(save.device, Device::Unmarked);
+        }
+    }
+
+    #[test]
+    fn conflicting_parallel_markers_leave_the_bus_in_charge() {
+        for tags in [
+            b"SRAM_V112\0\0\0FLASH_V123".as_slice(),
+            b"FLASH_V123\0\0SRAM_V112",
+        ] {
+            let mut rom = unmarked_cartridge();
+            rom.extend_from_slice(tags);
+            let mut save = Save::default();
+            save.detect_backup(&rom);
+            assert_eq!(save.device, Device::Unknown);
+            save.write(0x5555, 0xaa, 0);
+            save.write(0x2aaa, 0x55, 0);
+            save.write(0x5555, 0x90, 0);
+            assert_eq!(save.read(0, 0), 0x32);
+        }
     }
 }

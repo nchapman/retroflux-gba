@@ -315,7 +315,7 @@ impl System {
                 let value = self.read32(cpu, address);
                 cpu.r[15] = value;
             } else {
-                let value = cpu.r[15] + if cpu.thumb() { 2 } else { 4 };
+                let value = cpu.r[PC].wrapping_add(if cpu.thumb() { 2 } else { 4 });
                 self.write32(cpu, address, value);
             }
             wait += 16;
@@ -336,7 +336,7 @@ impl System {
                 if mode.load {
                     cpu.r[reg] = self.read32(cpu, address);
                 } else {
-                    let value = cpu.r[reg] + if reg == PC { 4 } else { 0 };
+                    let value = cpu.r[reg].wrapping_add(if reg == PC { 4 } else { 0 });
                     self.write32(cpu, address, value);
                 }
                 wait = self.element_wait(address, mode.load, wait);
@@ -484,7 +484,9 @@ impl System {
         self.last_prefetched_pc = 0;
         let region = (address >> 24) as u8;
         let rom_len = self.mem.rom_len() as u32;
-        if region == cpu.active_region {
+        // A branch to 0xffxxxxxx can match the invalid-window sentinel,
+        // but never selects a cartridge region or its wait table.
+        if region == cpu.active_region && region != REGION_INVALID {
             Self::align_mask(cpu);
             if region < 8 || (address & (CART_MIRROR_SIZE - 1)) < rom_len {
                 return self.fetch_waits(cpu);
@@ -618,7 +620,12 @@ impl System {
 
     /// Non-sequential wait of a region for a 32-bit access (LDM/STM model).
     pub fn region_nonseq32(&self, region: u8) -> i64 {
-        i64::from(self.mem.wait.nonseq32[region as usize])
+        self.mem
+            .wait
+            .nonseq32
+            .get(region as usize)
+            .copied()
+            .map_or(0, i64::from)
     }
 
     /// 32-bit read returning the region's wait alongside the value.

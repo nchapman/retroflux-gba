@@ -26,6 +26,16 @@ crate::state::record!(Noise {
 
 impl Noise {
     pub(super) fn valid_at(&self, now: i64) -> bool {
+        // After narrowing the divider, leftover high bits prevent skipping
+        // whole cycles. A playing wide value cannot have missed more than
+        // one maximum-length divider period plus DAC callback lateness.
+        const MAX_PERIOD: u64 = (64 * 7) << 15;
+        if self.playing
+            && self.shift >= 1 << self.width()
+            && self.edge.abs_diff(now) > MAX_PERIOD + 2 * super::SAMPLE_INTERVAL as u64
+        {
+            return false;
+        }
         // A clocked envelope/length counter cannot be arbitrarily far behind.
         let tick = now / TICK - self.origin.unwrap_or_default();
         (!self.timed && self.delay == 0) || self.tick.abs_diff(tick) <= 2
@@ -258,5 +268,17 @@ mod tests {
         noise.write(8 * TICK, 0x7d, 0x80);
         assert_eq!(noise.level(8 * TICK + 1), 7);
         assert_eq!(noise.level(9 * TICK), 3);
+    }
+
+    #[test]
+    fn stale_wide_shift_register_cannot_force_unbounded_narrow_clocking() {
+        // After a switch to seven taps, high bits must drain before the
+        // periodic fast-forward applies. They cannot survive a long gap.
+        let mut noise = Noise::default();
+        noise.write(0, 0x79, 0x78);
+        noise.write(0, 0x7d, 0x80);
+        noise.write(0, 0x7c, 8);
+        assert!(noise.valid_at(32));
+        assert!(!noise.valid_at(i64::MAX / 2));
     }
 }

@@ -161,8 +161,12 @@ mise run lab -- --local retroflux.local.toml suite saves --suite gba
   state load, cold transfer to a fresh session and exact full-context replay
   including save bytes. Unchanged routes are skips, not passes.
 
-The SDK reserves a fixed 128 KiB erased (`0xff`) buffer per cartridge before
-bus traffic identifies SRAM, Flash or EEPROM. The host owns those bytes.
+The SDK reserves a fixed 128 KiB erased (`0xff`) buffer per cartridge. The
+host owns those bytes. Identify the protocol from complete, word-aligned
+library tags before relying on bus traffic. An unambiguous SRAM tag keeps
+an initial write to the Flash unlock address from being lost; a Flash tag
+prevents an early array read from selecting SRAM. Conflicting SRAM and
+Flash tags alone still require bus detection (see `src/gba/save.rs`).
 Machine state includes the protocol and any in-flight response, not the
 battery image. For rewind, restore the matching battery first, then the
 machine snapshot. Cold transfer checks the host boundary, not disk I/O or
