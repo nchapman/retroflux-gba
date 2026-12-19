@@ -29,19 +29,9 @@ macro_rules! protocol {
             $first = 0, $($variant = $tag),+
         }
 
-        impl crate::state::Field for $name {
-            fn size(&self) -> usize { 1 }
-            fn put(&self, out: &mut retroflux_state::Writer<'_>) -> Result<(), retroflux_sdk::CoreError> {
-                Ok(out.write(&(*self as u8))?)
-            }
-            fn read_field(&mut self, input: &mut retroflux_state::Reader<'_>) -> Result<(), retroflux_sdk::CoreError> {
-                *self = match input.read::<u8>()? {
-                    0 => Self::$first, $($tag => Self::$variant,)+
-                    _ => return Err("unknown backup protocol tag".into()),
-                };
-                Ok(())
-            }
-        }
+        retroflux_state::state_tags!(crate::state::Field, retroflux_sdk::CoreError,
+            fn size, put, read_field;
+            $name { $first = 0, $($variant = $tag),+ } invalid "unknown backup protocol tag".into());
     };
 }
 
@@ -62,7 +52,7 @@ protocol!(Phase {
 
 crate::state::record!(Save {
     device, eeprom, phase, identify, bank, polling_sector, busy_until,
-} check |s| (s.bank == 0 || (s.bank == BANK && s.device == Device::Flash1M))
+} skip { data, testing_bus } check |s| (s.bank == 0 || (s.bank == BANK && s.device == Device::Flash1M))
     && s.polling_sector < BANK / SECTOR
     && (matches!(s.device, Device::Flash | Device::Flash1M)
         || (s.phase == Phase::Idle && !s.identify))
@@ -385,6 +375,38 @@ mod tests {
 
     use crate::state::Field;
     use std::cell::Cell;
+
+    #[test]
+    fn flash_wire_tags_and_indices_are_fixed_width() {
+        let save = Save {
+            device: Device::Flash1M,
+            phase: Phase::EraseCommand,
+            bank: BANK,
+            polling_sector: 13,
+            busy_until: 0x1234,
+            ..Save::default()
+        };
+        let mut bytes = [0; 52];
+        let mut out = retroflux_state::Writer::new(&mut bytes);
+        save.put(&mut out).unwrap();
+        out.finish().unwrap();
+        assert_eq!(bytes[0], 4);
+        // The empty serial packet occupies bytes 1..34, then phase, identify,
+        // two little-endian u32 indices and the i64 completion deadline.
+        assert_eq!(&bytes[1..34], &[0; 33]);
+        assert_eq!(
+            &bytes[34..],
+            &[7, 0, 0, 0, 1, 0, 13, 0, 0, 0, 0x34, 0x12, 0, 0, 0, 0, 0, 0]
+        );
+        for index in [0, 34] {
+            let mut bad = bytes;
+            bad[index] = 0xff;
+            let error = Save::default()
+                .read_field(&mut retroflux_state::Reader::new(&bad))
+                .unwrap_err();
+            assert_eq!(error.to_string(), "unknown backup protocol tag");
+        }
+    }
 
     fn round_trip(protocol: &Save, battery: &[Cell<u8>]) -> Save {
         let mut bytes = vec![0; protocol.size()];

@@ -178,3 +178,15 @@ fn rejected_states_keep_the_cartridge_battery_and_replay_intact() {
     a.machine.run_frame();
     assert_eq!(snapshot(&a), next);
 }
+
+#[test]
+fn version_three_wire_image() {
+    // Full image from the original v3 codec, including its SHA-256 trailer.
+    let mut core = Core::load(Content::Bytes(&[0; 256])).unwrap();
+    core.machine.run_frame();
+    let image = snapshot(&core);
+    assert_eq!(
+        blake3::hash(&image).to_hex().as_str(),
+        "7fe7aa2cb031cc369312ed7810b09923859efab0d7d54a4d4f2776ec66519e40"
+    );
+}

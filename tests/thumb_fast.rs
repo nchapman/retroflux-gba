@@ -112,3 +112,36 @@ fn byte_wait_resamples_video_latches_after_an_event() {
         assert_eq!(fast.cpu.r[3], 1);
     }
 }
+
+#[test]
+fn stack_wait_matches_single_steps_across_fold_threshold_and_loop_tails() {
+    // LDRB r0,[r1]; PUSH {r2}; POP {r4}; CMP r0,#0; BEQ start; MOVS r3,#1; B .
+    // A first store changes RAM; subsequent identical pushes can be folded.
+    let code = [0x7808, 0xb404, 0xbc10, 0x2800, 0xd0fa, 0x2301, 0xe7fe];
+    for stack in [0x0200_0100, 0x0300_0100] {
+        let (mut fast, mut slow) = (thumb(&code), thumb(&code));
+        for gba in [&mut fast, &mut slow] {
+            gba.cpu.r[1] = 0x0400_0000 + io::VCOUNT;
+            gba.cpu.r[2] = 0x1234_5678;
+            gba.cpu.r[13] = stack;
+            gba.sys.set_reg(io::VCOUNT, 0);
+        }
+        for delta in 60..=195 {
+            let deadline = fast.cpu.cycles + delta;
+            compare(&mut fast, &mut slow, deadline);
+            assert_eq!(fast.cpu.r[3], 0);
+            assert_eq!(
+                fast.sys.read32(&fast.cpu, stack - 4),
+                slow.sys.read32(&slow.cpu, stack - 4)
+            );
+        }
+        for gba in [&mut fast, &mut slow] {
+            gba.sys.set_reg(io::VCOUNT, 1);
+        }
+        let deadline = fast.cpu.cycles + 256;
+        compare(&mut fast, &mut slow, deadline);
+        assert_eq!(fast.cpu.r[3], 1);
+        assert_eq!(fast.cpu.r[4], 0x1234_5678);
+        assert_eq!(fast.cpu.r[13], stack);
+    }
+}

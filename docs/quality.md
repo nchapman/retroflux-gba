@@ -5,7 +5,11 @@ The SDK adapter in `src/lib.rs` maps options, input and AV onto the
 `src/gba/bus.rs` and `src/timeline.rs` are the access and timing boundaries.
 For cartridge protocol state see `src/gba/save.rs`; for restore validation
 start at `src/state.rs`. Keep host save bytes out of machine snapshots.
-The benchmark streams changing pixels into mode 3 from ARM code.
+Snapshots retain version 3: `state_record!` uses declaration order in each
+wire list, not Rust struct layout. Protocol tags occupy one byte and `usize`
+indices use checked little-endian `u32`. The wire tests pin a full image from
+the previous codec and exact Flash bytes. Decode into a fresh candidate and
+validate before committing; never serialize host battery bytes or scratch caches.
 
 ## Public checks
 
@@ -32,6 +36,14 @@ window and at the first event that must stop it.
 Install both tools before `mise run release:check`, which also needs trusted
 private inputs. A public check cannot establish frozen gameplay parity.
 
+`check` runs the Thumb single-step comparisons (`cargo test --locked --test
+thumb_fast`), including stack waits at different deadlines in both work RAMs.
+It also runs the benchmark and register example tests on generated inputs.
+For native/export parity alone, run `cargo build --locked --workspace` then
+`cargo run --locked --example export_parity`. The keypad and SRAM probes
+compare normalized output, RAM and checkpoints, including writes observed
+after restore, reset and importing the battery into freshly loaded sessions.
+
 ## Inspect register accesses during frozen gameplay
 
 From this checkout with private [acceptance inputs](../suites/gameplay/README.md):
@@ -51,7 +63,8 @@ new recordings, external saves or decision server. Keep reports private:
 they include case and input identities. Use only successful output. The
 runner rejects incomplete rosters, option overrides, workloads over 256 KiB
 and groups over 500,000 steps. Use trusted, immutable files: the runner
-preflights file sizes (64 MiB each) and limits ROMs to 64 MiB. Lab's ZIP
+preflights file sizes (64 MiB each) and limits expanded content to 64 MiB.
+The core still rejects cartridges larger than its 32 MiB window. Lab's ZIP
 and recording readers reopen paths; don't modify inputs during verification
 or replay.
 
@@ -80,12 +93,34 @@ mise run bench:compare -- HEAD --pairs 4
 ```
 
 This executes both revisions. Use Python 3, Git and tar on an idle machine.
-The [driver](../tools/bench_compare.py) builds the same current
-[probe](../examples/bench.rs) against the selected commit and worktree
-in separate release directories. It alternates order and reports the median
-paired change (negative is faster). Each process warms up for 30 steps and
-times 600 more, including SDK recording but excluding checksum work.
-It refuses a comparison if step counts or per-run checksums of the displayed
-frames, AV modes and audio differ. The checksum is local to the toolchain,
-not a frozen digest or a check of internal state. Use `bench:suite` on
-authorized, verified routes for gameplay timing.
+The [driver](../tools/bench_compare.py) builds the same self-contained
+[example](../examples/bench.rs) against the selected commit and worktree
+in separate release directories. Both SDK pins must support the shared
+benchmark and workload APIs. It alternates order and reports the median
+paired change (negative is faster), percentiles and slowest 60-step window.
+Use `--json` for machine-readable comparisons.
+
+`cargo run --locked --release --example bench` runs the ARM mode 3 pixel
+stream and Thumb keypad loop, each with 30 warmup and 600 measured steps.
+Timing includes SDK step callbacks, not input loading or hashing. A fresh
+verification pass hashes video, stereo samples, AV, final state and battery
+bytes. The driver rejects changes in case order, frame counts or digests.
+Repeatability is not a reference comparison.
+
+For authorized frozen inputs, pipe a trusted Lab export directly to the
+benchmark. Unlike register coverage, this accepts filtered selections:
+
+```sh
+set -o pipefail
+mise run lab -- suite workload --suite gba --fast --json |
+    cargo run --locked --release --example bench -- --workload
+mise run lab -- suite workload --suite gba --fast --json |
+    mise run bench:compare -- HEAD --pairs 4 --timeout 600 --workload -
+```
+
+Use Bash and keep the stream private: it contains local paths. Both tools
+recheck the same file, frame and JSON budgets, require GBA mode and default
+candidate options, and select exactly one file in a ZIP. The benchmark
+preloads one route at a time and measures every recorded input from power-on
+without warmup. Reports use `suite/id`, not filenames. For performance against
+a reference use `bench:suite` separately.

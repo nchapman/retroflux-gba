@@ -133,7 +133,7 @@ crate::state::record!(Video { vcount, hblank_next, frame_done, should_stall, fra
     check |v| v.vcount < VERTICAL_TOTAL && v.skip_remaining <= 10);
 crate::state::record!(Renderer {
     sx, sy, refx, refy, dx, dmx, dy, dmy, bg3_offset, enabled, next_y, nonzero_registers, reset_rows,
-} check |r| r.next_y < super::HEIGHT && r.enabled.iter().all(|n| (-4..=ENABLED_MAX).contains(n))
+} skip { row, sprites, object_rows, cache } check |r| r.next_y < super::HEIGHT && r.enabled.iter().all(|n| (-4..=ENABLED_MAX).contains(n))
     && [r.dx, r.dmx, r.dy, r.dmy].iter().all(|n| i16::try_from(*n).is_ok())
     && r.bg3_offset.iter().all(|n| n.unsigned_abs() < 1 << 24)
     && [r.sx, r.sy, r.refx, r.refy].iter().all(|n| n.unsigned_abs() < 1 << 29));

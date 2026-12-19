@@ -1,5 +1,6 @@
 use super::*;
-use retroflux_recording::Recording;
+use retroflux_recording::{Recording, Replay, content_id};
+use std::fs;
 use std::path::Path;
 
 fn fixture(dir: &Path) -> Value {
@@ -25,12 +26,13 @@ fn fixture(dir: &Path) -> Value {
     writer.push(last).unwrap();
     writer.publish(2, |_| Ok(())).unwrap();
     let movie = Replay::open(&recording).unwrap();
-    let cases:Vec<_> = roster().unwrap().into_iter().map(|(suite,name)|json!({
-        "suite":suite, "group":"acceptance", "mode":MODE, "id":name,
+    let plan: Value = serde_json::from_str(PLAN).unwrap();
+    let cases:Vec<_> = plan["cases"].as_array().unwrap().iter().map(|case|json!({
+        "suite":"gba", "group":"acceptance", "mode":"gba", "id":case["id"],
         "content":content, "zip_member":null, "content_id":blake3::Hash::from(id).to_string(),
         "recording":recording,"encoding":movie.encoding(),
         "recording_checksum":blake3::Hash::from(movie.checksum).to_string(),
-        "frames":movie.frames, "candidate_options":[]
+        "frames":movie.frames, "candidate_options":[], "reference_options":{}
     })).collect();
     json!({"schema":"retroflux.workload.v1","project":PROJECT,"cases":cases})
 }
@@ -65,17 +67,21 @@ fn final_input_reaches_each_machine_and_combined_totals_omit_paths() {
 
 #[test]
 fn bounded_reads_reject_growth_past_the_limit() {
-    let mut stream = &b"12345678"[..];
-    assert!(read_bounded(&mut stream, 4).is_err());
-    assert_eq!(stream, b"678");
-    assert_eq!(read_bounded(stream, 3).unwrap(), b"678");
+    let input = vec![b' '; LIMITS.max_json as usize + 4];
+    let mut stream = input.as_slice();
+    assert!(workload(&mut stream).is_err());
+    assert_eq!(stream.len(), 3);
+    let dir = tempfile::tempdir().unwrap();
+    let mut exact = fixture(dir.path()).to_string().into_bytes();
+    exact.resize(LIMITS.max_json as usize, b' ');
+    assert!(workload(exact.as_slice()).is_ok());
 }
 
 #[test]
 fn rejects_partial_duplicate_and_unsupported_workloads() {
     let dir = tempfile::tempdir().unwrap();
     let mut data = fixture(dir.path());
-    assert!(workload(&vec![b' '; MAX_JSON as usize + 1][..]).is_err());
+    assert!(workload(&vec![b' '; LIMITS.max_json as usize + 1][..]).is_err());
     for (key, value) in [
         ("group", json!("diagnostics")),
         ("mode", json!("unknown")),
@@ -98,7 +104,6 @@ fn rejects_partial_duplicate_and_unsupported_workloads() {
 fn rechecks_open_files_against_exported_identities() {
     let dir = tempfile::tempdir().unwrap();
     let data = fixture(dir.path());
-    let original = &data["cases"][0];
     for (key, value) in [
         ("content_id", json!("0".repeat(64))),
         ("recording_checksum", json!("0".repeat(64))),
@@ -106,14 +111,42 @@ fn rechecks_open_files_against_exported_identities() {
         ("encoding", json!("raw")),
         ("zip_member", json!("absent")),
     ] {
-        let mut bad = original.clone();
-        bad[key] = value;
-        assert!(
-            replay(&serde_json::from_value(bad).unwrap()).is_err(),
-            "{key}"
-        );
+        let mut bad = data.clone();
+        bad["cases"][0][key] = value;
+        let result = workload(bad.to_string().as_bytes()).and_then(|routes| replay(&routes[0]));
+        assert!(result.is_err(), "{key}");
     }
-    let row: Route = serde_json::from_value(original.clone()).unwrap();
-    fs::write(&row.content, b"replaced").unwrap();
-    assert!(replay(&row).is_err());
+    let routes = workload(data.to_string().as_bytes()).unwrap();
+    fs::write(dir.path().join("fixture.gba"), b"replaced").unwrap();
+    assert!(replay(&routes[0]).is_err());
+}
+
+#[test]
+fn zip_must_have_one_member_with_the_exported_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut data = fixture(dir.path());
+    let archive = dir.path().join("fixture.zip");
+    let add_member = |name: &str| {
+        let status = std::process::Command::new("python3")
+            .current_dir(dir.path())
+            .args([
+                "-c",
+                "import sys, zipfile
+with zipfile.ZipFile('fixture.zip', 'a') as z: z.write('fixture.gba', sys.argv[1])",
+                name,
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    add_member("game.gba");
+    data["cases"][0]["content"] = json!(archive);
+    data["cases"][0]["zip_member"] = json!("game.gba");
+    let routes = workload(data.to_string().as_bytes()).unwrap();
+    assert!(replay(&routes[0]).is_ok());
+    data["cases"][0]["zip_member"] = json!("renamed.gba");
+    let renamed = workload(data.to_string().as_bytes()).unwrap();
+    assert!(replay(&renamed[0]).is_err());
+    add_member("other.gba");
+    assert!(replay(&routes[0]).is_err());
 }

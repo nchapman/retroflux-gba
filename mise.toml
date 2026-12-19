@@ -75,7 +75,7 @@ description = "Require 90% native line coverage without ROMs (requires cargo-llv
 run = "cargo llvm-cov --locked --fail-under-lines 90 -p retroflux-gba --lib --tests"
 
 [tasks."bench:compare"]
-description = "Compare synthetic native frames against a trusted local Git revision"
+description = "Compare native probes or verified workload frames against a trusted Git revision"
 run = "python3 -B tools/bench_compare.py"
 
 [tasks.lint]
@@ -103,6 +103,6 @@ run = [
     "RUSTDOCFLAGS='-D warnings -D missing-docs' cargo doc --locked --workspace --all-features --no-deps",
     { task = "build" },
     { task = "test" },
-    "cargo test --locked --features registers --lib --example registers",
+    "cargo test --locked --features registers --lib --example registers --example bench",
     "cargo run --locked --example export_parity",
 ]

@@ -29,24 +29,11 @@ pub(crate) trait Field {
 // Keep each component's wire order in one place, next to its private fields.
 // Decode only into fresh power-on objects; omitted scratch buffers stay cold.
 macro_rules! record {
-    ($ty:ty { $($field:tt),+ $(,)? } $(check |$value:ident| $valid:expr)?) => {
-        impl $crate::state::Field for $ty {
-            fn size(&self) -> usize {
-                0 $(+ self.$field.size())+
-            }
-            fn put(&self, out: &mut retroflux_state::Writer<'_>) -> Result<(), retroflux_sdk::CoreError> {
-                $(self.$field.put(out)?;)+
-                Ok(())
-            }
-            fn read_field(&mut self, input: &mut retroflux_state::Reader<'_>) -> Result<(), retroflux_sdk::CoreError> {
-                $(self.$field.read_field(input)?;)+
-                $(let $value = &*self;
-                if !($valid) {
-                    return Err(concat!("invalid snapshot: ", stringify!($ty)).into());
-                })?
-                Ok(())
-            }
-        }
+    ($ty:ty { $($field:tt),+ $(,)? } $(skip $ignored:tt)? $(check |$value:ident| $valid:expr)?) => {
+        retroflux_state::state_record!($crate::state::Field, retroflux_sdk::CoreError,
+            fn size, put, read_field;
+            $ty { $($field),+ } $(skip $ignored)?
+            $(check |$value| $valid => concat!("invalid snapshot: ", stringify!($ty)).into())?);
     };
 }
 pub(crate) use record;
@@ -116,16 +103,31 @@ impl<T: Field> Field for [T] {
     }
 }
 
+// Arrays and preallocated sample/pixel vectors use the same slice codec.
+macro_rules! slice_fields {
+    () => {
+        fn size(&self) -> usize {
+            self.as_slice().size()
+        }
+        fn put(&self, out: &mut Writer<'_>) -> Result<(), CoreError> {
+            self.as_slice().put(out)
+        }
+        fn read_field(&mut self, input: &mut Reader<'_>) -> Result<(), CoreError> {
+            self.as_mut_slice().read_field(input)
+        }
+    };
+}
+
 impl<T: Field, const N: usize> Field for [T; N] {
-    fn size(&self) -> usize {
-        self.as_slice().size()
-    }
-    fn put(&self, out: &mut Writer<'_>) -> Result<(), CoreError> {
-        self.as_slice().put(out)
-    }
-    fn read_field(&mut self, input: &mut Reader<'_>) -> Result<(), CoreError> {
-        self.as_mut_slice().read_field(input)
-    }
+    slice_fields!();
+}
+
+impl Field for Vec<i32> {
+    slice_fields!();
+}
+
+impl Field for Vec<u16> {
+    slice_fields!();
 }
 
 impl Field for Vec<u8> {
@@ -136,13 +138,12 @@ impl Field for Vec<u8> {
         Ok(out.bytes(self)?)
     }
     fn read_field(&mut self, input: &mut Reader<'_>) -> Result<(), CoreError> {
-        let len = self.len();
-        self.copy_from_slice(input.bytes(len)?);
+        input.bytes_into(self)?;
         Ok(())
     }
 }
 
-record!(([u32; 8], u32, u32) { 0, 1, 2 });
+record!(([u32; 8], u32, u32) { 0, 1, 2 } skip { .. });
 record!(Drain { average, filtered } check |d| (0.0..=2048.0).contains(&d.average)
     && d.filtered.iter().all(|v| i16::try_from(*v).is_ok()));
 record!(gba::Gba { cpu, sys });
@@ -171,7 +172,7 @@ record!(Memory {
     save,
     print_control,
     print_protect
-});
+} skip { bios, rom, rom_mask });
 record!(crate::memory::WaitStates {
     nonseq16,
     seq16,

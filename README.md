@@ -7,7 +7,7 @@ A Rust Game Boy Advance emulator tested against a pinned mGBA build on
 and [roadmap](ROADMAP.md) for scope and verification.
 
 `src/gba/mod.rs` owns the machine, `src/lib.rs` adapts it to the
-[Retroflux SDK](https://github.com/nchapman/retroflux/blob/75cb0559868b9c61e3758f88b5e39c1186c3d47f/CORE_SDK.md),
+[Retroflux SDK](https://github.com/nchapman/retroflux/blob/d9effdcbe65e6a38987587f0d5508f070fe7415a/CORE_SDK.md),
 and `libretro/` exports the same implementation. The checks below need no
 game ROMs or reference core.
 
@@ -34,9 +34,9 @@ mise run build:export
 mise run conformance
 ```
 
-`check` includes a direct SDK vs debug libretro comparison on the original
-keypad probe: video, stereo samples, AV, RAM views and serialized state
-across input changes, restore, host battery edits and reset. `doctor:public`
+`check` includes a direct SDK vs debug libretro comparison on original
+keypad and SRAM probes: video, stereo samples, AV, RAM views and serialized state
+across input changes, restore, host battery edits, reset and fresh loads. `doctor:public`
 validates public plans and pins only. `build:export` builds the locked release
 workspace. `conformance` exercises the release library with an original
 probe and generates RetroArch metadata in `target/info/`.
