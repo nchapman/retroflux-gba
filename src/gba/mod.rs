@@ -369,7 +369,11 @@ impl Gba {
         match event {
             Event::Irq => self.trigger_irq(),
             Event::Video => video::tick_after(&mut self.sys, late, self.cpu.cycles),
-            Event::Dma => self.sys.dma_service(&mut self.cpu, late),
+            Event::Dma => {
+                if late != 0 || self.cpu.cycles != 0 || !dma::video_burst(&mut self.sys) {
+                    self.sys.dma_service(&mut self.cpu, late);
+                }
+            }
             Event::Timer0 => self.sys.timer_tick_after(0, late, self.cpu.cycles),
             Event::Timer1 => self.sys.timer_tick_after(1, late, self.cpu.cycles),
             Event::Timer2 => self.sys.timer_tick(2, late),

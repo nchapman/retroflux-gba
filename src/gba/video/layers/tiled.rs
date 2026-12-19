@@ -5,19 +5,23 @@ use super::{
     effect, half, io,
 };
 
-// High byte: existing layer order. Low byte: BG palette index. Each BG
-// has a unique order, so comparing whole words gives the same priority.
-const BACK: u16 = 32 << 8;
+// Order in bits 10..15, OBJ translucency in bit 9, palette index in
+// bits 0..8. The winning OBJ and every BG have distinct orders, so the
+// minimum of two words picks the front pixel without decoding either.
+const BACK: u16 = 32 << 10;
+const TRANSLUCENT: u16 = 1 << 9;
+const OBJ_PALETTE: u16 = 1 << 8;
+const INDEX: u16 = 511;
 
-struct Backgrounds {
+struct Layers {
     top: [u16; WIDTH],
     lower: [u16; WIDTH],
     masks: [u16; WIDTH],
 }
 
-impl Backgrounds {
+impl Layers {
     fn add(&mut self, bg: usize, ctrl: u16, indices: &[u8; WIDTH], alpha: bool) {
-        let order = ((ctrl & 3) * 8 + 1 + bg as u16) << 8;
+        let order = ((ctrl & 3) * 8 + 1 + bg as u16) << 10;
         let mask = 1 << bg;
         for (x, &index) in indices.iter().enumerate() {
             let visible = (index != 0) & (self.masks[x] & mask != 0);
@@ -35,16 +39,18 @@ impl Backgrounds {
 }
 
 fn pixel(palette: &[u8], value: u16) -> Pixel {
-    let order = value >> 8;
+    let order = value >> 10;
+    // Each priority band has one OBJ slot followed by BG0..BG3.
+    const LAYERS: [u16; 8] = [OBJ, 1, 2, 4, 8, 0, 0, 0];
     Pixel {
         order,
         layer: if value == BACK {
             BACKDROP
         } else {
-            1 << ((order - 1) & 3)
+            LAYERS[usize::from(order & 7)]
         },
-        color: half(palette, usize::from(value & 255) * 2),
-        translucent: false,
+        color: half(palette, usize::from(value & INDEX) * 2),
+        translucent: value & TRANSLUCENT != 0,
     }
 }
 
@@ -60,9 +66,7 @@ fn narrow(row: &[u8], bank: u8) -> [u8; 8] {
 
 /// Decode complete tiles into a padded line, including the tiles partially
 /// visible at the left and right edges of a scrolled background.
-fn text_row(sys: &System, bg: u32, ctrl: u16, y: usize, out: &mut [u8; WIDTH]) {
-    let scroll = usize::from(sys.reg(0x10 + 4 * bg));
-    let y = y + usize::from(sys.reg(0x12 + 4 * bg));
+fn text_row(sys: &System, ctrl: u16, scroll: usize, y: usize) -> [u8; WIDTH + 8] {
     let large_x = usize::from(ctrl >> 14 & 1);
     let block_y = (y >> 8 & usize::from(ctrl >> 15)) << large_x;
     let map = (usize::from(ctrl >> 8 & 31) + block_y) * 2048 + ((y / 8) & 31) * 64;
@@ -89,8 +93,7 @@ fn text_row(sys: &System, bg: u32, ctrl: u16, y: usize, out: &mut [u8; WIDTH]) {
             tile.reverse();
         }
     }
-    let start = scroll & 7;
-    out.copy_from_slice(&line[start..start + WIDTH]);
+    line
 }
 
 impl Renderer {
@@ -128,13 +131,30 @@ impl Renderer {
         let blend = sys.reg(0x50);
         // A translucent OBJ can force alpha even outside a blend window,
         // but only if a second target exists. Otherwise ignore lower layers.
-        let alpha = blend & 0x3f00 != 0 && (translucent || blend & 0xc0 == 0x40);
-        let mut layers = Backgrounds {
+        let fade = blend & 0x80 != 0 && sys.reg(0x54) & 31 != 0;
+        let weights = sys.reg(0x52);
+        let identity = weights & 0x1f10 == 0x10;
+        // A backdrop target can only blend over the backdrop itself. Resolve
+        // that constant once. Neutral alpha still overrides brightness.
+        let alpha = blend & 0x3f00 != 0
+            && (translucent || (blend & 0xc0 == 0x40 && blend & 31 != 0))
+            && (!identity || fade);
+        let mut layers = Layers {
             top: [BACK; WIDTH],
             lower: [BACK; WIDTH],
             masks: [0x3f; WIDTH],
         };
         self.fill_masks(sys, y, &mut layers.masks);
+        for (x, sprite) in self.sprites[..WIDTH].iter().enumerate() {
+            layers.top[x] = if (sprite.index != 0) & (layers.masks[x] & OBJ != 0) {
+                (u16::from(sprite.order) << 10)
+                    | (u16::from(sprite.translucent) * TRANSLUCENT)
+                    | OBJ_PALETTE
+                    | u16::from(sprite.index)
+            } else {
+                BACK
+            };
+        }
         let mut indices = [0; WIDTH];
         for bg in 0..4 - usize::from(mode) {
             if self.enabled[bg] != ENABLED_MAX {
@@ -148,41 +168,39 @@ impl Renderer {
                     *index = affine_index(sys, sx, sy).unwrap_or(0);
                 }
             } else {
-                text_row(sys, bg as u32, ctrl, y, &mut indices);
+                let scroll = usize::from(sys.reg(0x10 + 4 * bg as u32));
+                let line = y + usize::from(sys.reg(0x12 + 4 * bg as u32));
+                self.cache
+                    .text_row(bg, ctrl, scroll, line, &mut indices, || {
+                        text_row(sys, ctrl, scroll, line)
+                    });
             }
             layers.add(bg, ctrl, &indices, alpha);
         }
         let palette = &sys.mem.palette;
-        let fade = blend & 0x80 != 0 && sys.reg(0x54) & 31 != 0;
         if !alpha && (!fade || blend & 31 == 0) {
             let backdrop = pixel(palette, BACK);
             let faded = effect(sys, backdrop, backdrop, 32);
             for (x, out) in self.row.iter_mut().enumerate() {
                 let top = layers.top[x];
-                let obj = self.sprites[x]
-                    .pixel
-                    .filter(|obj| layers.masks[x] & OBJ != 0 && obj.order < top >> 8);
-                *out = color565(match obj {
-                    Some(obj) => obj.color,
-                    None if top == BACK && layers.masks[x] & 32 != 0 => faded,
-                    None => half(palette, usize::from(top & 255) * 2),
+                let color = half(palette, usize::from(top & INDEX) * 2);
+                *out = color565(if (top == BACK) & (layers.masks[x] & 32 != 0) {
+                    faded
+                } else {
+                    color
                 });
             }
             return;
         }
         for (x, out) in self.row.iter_mut().enumerate() {
             let mask = layers.masks[x];
-            let mut top = pixel(palette, layers.top[x]);
-            let mut lower = pixel(palette, layers.lower[x]);
-            if let Some(obj) = self.sprites[x].pixel.filter(|_| mask & OBJ != 0) {
-                if obj.order < top.order {
-                    lower = top;
-                    top = obj;
-                } else if obj.order < lower.order {
-                    lower = obj;
-                }
-            }
-            *out = color565(effect(sys, top, lower, mask));
+            let top = pixel(palette, layers.top[x]);
+            *out = if top.translucent || ((blend & top.layer != 0) & (mask & 32 != 0)) {
+                let lower = pixel(palette, layers.lower[x]);
+                color565(effect(sys, top, lower, mask))
+            } else {
+                color565(top.color)
+            };
         }
     }
 }

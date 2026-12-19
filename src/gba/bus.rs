@@ -329,13 +329,25 @@ impl System {
     #[inline(always)]
     pub fn fetch(&self, cpu: &Cpu, address: u32) -> u32 {
         let offset = ((address & cpu.active_mask) as usize) + cpu.active_offset;
+        // Inline just the Game Pak and IWRAM paths in the decoder.
+        if cpu.active_region == 3 {
+            return read_u32(&self.mem.iwram, offset as u32);
+        }
+        if (8..=13).contains(&cpu.active_region) {
+            if cpu.thumb() {
+                return u32::from(read_u16(&self.mem.rom, offset as u32));
+            }
+            return read_u32(&self.mem.rom, offset as u32);
+        }
+        self.fetch_other(cpu, offset)
+    }
+
+    #[inline(never)]
+    fn fetch_other(&self, cpu: &Cpu, offset: usize) -> u32 {
         let mem = &self.mem;
         // Only Game Pak and VRAM narrow Thumb fetches. The other regions
         // retain the upper half of the word in the pipeline.
         let bytes = match cpu.active_region {
-            8..=13 if cpu.thumb() => return u32::from(read_u16(&mem.rom, offset as u32)),
-            8..=13 => &mem.rom,
-            3 => &mem.iwram,
             2 => &mem.ewram,
             0 => &mem.bios,
             5 => &mem.palette,
@@ -737,6 +749,39 @@ impl System {
     /// 8-bit read without cycle accounting.
     pub fn read8(&mut self, cpu: &Cpu, address: u32) -> u8 {
         self.access8(cpu, address).0 as u8
+    }
+
+    /// Copy a contiguous DMA span, returning the last bus value. Keep
+    /// mirror crossings, out-of-image reads and EEPROM on the ordinary bus path.
+    pub(super) fn dma_video_copy(
+        &mut self,
+        source: u32,
+        dest: u32,
+        bytes: u32,
+        width: u32,
+    ) -> Option<u32> {
+        let (memory, offset) = match source >> 24 {
+            2 => (&self.mem.ewram, source & (EWRAM_SIZE - 1)),
+            3 => (&self.mem.iwram, source & (IWRAM_SIZE - 1)),
+            8..=12 if (source + bytes - 1) >> 24 == source >> 24 => {
+                (&self.mem.rom, source & (CART_MIRROR_SIZE - 1))
+            }
+            _ => return None,
+        };
+        let data = memory.get(offset as usize..(offset + bytes) as usize)?;
+        let (target, offset) = match dest >> 24 {
+            5 => (&mut self.mem.palette, dest & (PALETTE_SIZE - 1)),
+            6 => (&mut self.mem.vram, dest & 0x1_FFFF),
+            7 => (&mut self.mem.oam, dest & (OAM_SIZE - 1)),
+            _ => return None,
+        };
+        let span = target.get_mut(offset as usize..(offset + bytes) as usize)?;
+        self.video.renderer.store(span, 0, data);
+        Some(if width == 4 {
+            read_u32(data, bytes - 4)
+        } else {
+            u32::from(read_u16(data, bytes - 2)) * 0x1_0001
+        })
     }
 
     /// 32-bit write without cycle accounting; returns the region's wait.

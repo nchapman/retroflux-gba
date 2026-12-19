@@ -293,7 +293,7 @@ pub fn run(cpu: &mut Cpu, sys: &mut System) {
         if cpu.thumb() {
             t16::run_step::<true>(cpu, sys);
         } else {
-            a32::step(cpu, sys);
+            a32::run_step::<true>(cpu, sys);
         }
     }
 }

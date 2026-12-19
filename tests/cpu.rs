@@ -431,6 +431,21 @@ fn thumb_poll_keeps_running_for_external_memory_io_and_changing_registers() {
     }
 }
 
+fn compare_run(fast: &mut Gba, slow: &mut Gba, duration: i64) {
+    for gba in [&mut *fast, &mut *slow] {
+        gba.cpu.next_event = gba.cpu.cycles + duration;
+    }
+    arm::run(&mut fast.cpu, &mut fast.sys);
+    while slow.cpu.cycles < slow.cpu.next_event {
+        arm::step(&mut slow.cpu, &mut slow.sys);
+    }
+    assert_eq!(fast.cpu.cycles, slow.cpu.cycles);
+    assert_eq!(fast.cpu.r, slow.cpu.r);
+    assert_eq!(fast.cpu.cpsr, slow.cpu.cpsr);
+    assert_eq!(fast.cpu.prefetch, slow.cpu.prefetch);
+    assert_eq!(fast.sys.last_prefetched_pc, slow.sys.last_prefetched_pc);
+}
+
 #[test]
 fn thumb_ram_wait_matches_single_steps_at_every_deadline() {
     // ldrb r0,[r1]; cmp r0,#0; beq next; adds r4,#1;
@@ -454,17 +469,8 @@ fn thumb_ram_wait_matches_single_steps_at_every_deadline() {
         for gba in [&mut fast, &mut slow] {
             gba.sys.mem.iwram[0x100] = u8::from(duration > 260);
             gba.sys.mem.ewram[0x100] = u8::from(duration == 319);
-            gba.cpu.next_event = gba.cpu.cycles + duration;
         }
-        arm::run(&mut fast.cpu, &mut fast.sys);
-        while slow.cpu.cycles < slow.cpu.next_event {
-            arm::step(&mut slow.cpu, &mut slow.sys);
-        }
-        assert_eq!(fast.cpu.cycles, slow.cpu.cycles);
-        assert_eq!(fast.cpu.r, slow.cpu.r);
-        assert_eq!(fast.cpu.cpsr, slow.cpu.cpsr);
-        assert_eq!(fast.cpu.prefetch, slow.cpu.prefetch);
-        assert_eq!(fast.sys.last_prefetched_pc, slow.sys.last_prefetched_pc);
+        compare_run(&mut fast, &mut slow, duration);
     }
     assert_ne!(fast.cpu.r[4], 0);
 }
@@ -535,4 +541,64 @@ fn run_stops_at_exchange_then_fetches_thumb_words_across_iwram_mirror() {
     assert_eq!(gba.cpu.cycles, deadline);
     assert_eq!(gba.cpu.r[1], 3);
     assert_eq!(gba.cpu.prefetch, [0x3108_3104, 0x3110_3108]);
+}
+
+#[test]
+fn arm_countdowns_match_steps_at_partial_iterations_and_exit() {
+    // subs r2,r2,#imm; bhi/bne start; b .
+    for (branch, immediate, initial) in [
+        (0x8aff_fffd, 3, 101),
+        (0x1aff_fffd, 0xf01, 128),     // rotated immediate: 4
+        (0x1aff_fffd, 3, 2),           // underflow, then a long nonzero countdown
+        (0x8aff_fffd, 1, 0x8000_0005), // signed overflow
+        (0x1aff_fffd, 0, 1),
+    ] {
+        let code = words(&[0xe252_2000 | immediate, branch, 0xeaff_fffe]);
+        for entry in [ENTRY, 0x0300_0000] {
+            let machine = || {
+                let mut gba = rom(&code);
+                gba.sys.mem.iwram[..code.len()].copy_from_slice(&code);
+                gba.cpu.jump(&mut gba.sys, entry);
+                gba.cpu.r[2] = initial;
+                gba
+            };
+            let mut fast = machine();
+            let mut slow = machine();
+            for duration in 1..80 {
+                compare_run(&mut fast, &mut slow, duration);
+            }
+        }
+    }
+}
+
+#[test]
+fn thumb_poll_with_subroutine_matches_steps_across_stack_and_flag_changes() {
+    // bl read; ldrh r1,[r2]; cmp r1,#0; beq start; b .
+    // read: push {lr}; ldr r3,=flag; ldrb r3,[r3]; pop {r0}; bx r0
+    let code = [
+        0xf000, 0xf804, 0x8811, 0x2900, 0xd0fa, 0xe7fe, 0xb500, 0x4b02, 0x781b, 0xbc01, 0x4700, 0,
+        0x0100, 0x0300,
+    ];
+    let machine = || {
+        let mut gba = thumb_rom(&[], &code);
+        step(&mut gba, 3);
+        gba.cpu.r[2] = 0x0200_0100;
+        gba.sys.mem.prefetch = true;
+        gba
+    };
+    let mut fast = machine();
+    let mut slow = machine();
+    for duration in 180..300 {
+        for gba in [&mut fast, &mut slow] {
+            gba.sys.mem.iwram[0x100] = u8::from(duration > 235);
+            gba.sys.mem.ewram[0x100] = u8::from(duration == 299);
+            if duration == 250 {
+                gba.sys.mem.iwram[0x7efc] = 0;
+            }
+        }
+        compare_run(&mut fast, &mut slow, duration);
+        assert_eq!(fast.sys.mem.iwram, slow.sys.mem.iwram);
+    }
+    assert_eq!(fast.cpu.r[1], 1);
+    assert_eq!(fast.cpu.r[3], 1);
 }

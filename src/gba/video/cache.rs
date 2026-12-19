@@ -1,7 +1,10 @@
 //! The framebuffer already holds the last result for each scanline. Reuse it
-//! only with identical video memory, display registers and renderer latches.
-use super::{Renderer, System};
-use crate::{gba::HEIGHT, memory::Memory};
+//! only with identical contributing memory, display registers and renderer latches.
+use super::{Renderer, System, layers::ObjectRows};
+use crate::{
+    gba::{HEIGHT, WIDTH},
+    memory::Memory,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct RowKey {
@@ -25,8 +28,17 @@ impl RowKey {
     }
 }
 
+/// Cache a tile-aligned span, so pixel scrolling within that span does
+/// not require decoding it again. Indices do not depend on the palette.
+#[derive(Clone)]
+struct TextRow {
+    key: (u16, usize, usize),
+    indices: [u8; WIDTH + 8],
+}
+
 #[derive(Default)]
 pub(super) struct RowCache {
+    text: [Vec<Option<TextRow>>; 4],
     rows: Vec<Option<RowKey>>,
     snapshot: Vec<u8>,
     valid: bool,
@@ -49,10 +61,16 @@ impl RowCache {
     pub(super) fn begin_frame(&mut self, mem: &Memory) {
         let vram = mem.vram.len();
         let palette = vram + mem.palette.len();
-        if !self.valid
-            || self.snapshot[..vram] != mem.vram
+        // Text maps and character data are confined to the first 64 KiB.
+        let bg_changed = !self.valid || self.snapshot[..0x10000] != mem.vram[..0x10000];
+        if bg_changed {
+            for layer in &mut self.text {
+                layer.fill(None);
+            }
+        }
+        if bg_changed
+            || self.snapshot[0x10000..vram] != mem.vram[0x10000..]
             || self.snapshot[vram..palette] != mem.palette
-            || self.snapshot[palette..] != mem.oam
         {
             self.rows.fill(None);
             self.snapshot.clear();
@@ -60,7 +78,46 @@ impl RowCache {
             self.snapshot.extend_from_slice(&mem.palette);
             self.snapshot.extend_from_slice(&mem.oam);
             self.valid = true;
+        } else if self.snapshot[palette..] != mem.oam {
+            let old = &mut self.snapshot[palette..];
+            let dirty = ObjectRows::changed_lines(old, &mem.oam);
+            for (row, changed) in self.rows.iter_mut().zip(dirty) {
+                if changed {
+                    *row = None;
+                }
+            }
+            old.copy_from_slice(&mem.oam);
         }
+    }
+
+    pub(super) fn text_row(
+        &mut self,
+        bg: usize,
+        ctrl: u16,
+        x: usize,
+        y: usize,
+        out: &mut [u8; WIDTH],
+        decode: impl FnOnce() -> [u8; WIDTH + 8],
+    ) {
+        let start = x & 7;
+        if !self.valid {
+            out.copy_from_slice(&decode()[start..start + WIDTH]);
+            return;
+        }
+        let layer = &mut self.text[bg];
+        if layer.is_empty() {
+            layer.resize(256, None);
+        }
+        let key = (ctrl, x / 8, y & 511);
+        let slot = &mut layer[y & 255];
+        if slot.as_ref().is_some_and(|row| row.key != key) {
+            *slot = None;
+        }
+        let row = slot.get_or_insert_with(|| TextRow {
+            key,
+            indices: decode(),
+        });
+        out.copy_from_slice(&row.indices[start..start + WIDTH]);
     }
 
     pub(super) fn hit(&mut self, y: usize, key: RowKey) -> bool {
@@ -107,6 +164,66 @@ mod tests {
         video.vcount = 1;
         video.draw_scanline(&sys);
         assert_eq!(video.output[WIDTH], color565(3));
+    }
+
+    #[test]
+    fn text_scroll_reuses_indices_but_not_colors_or_changed_tiles() {
+        let mut sys = System::new(Vec::new());
+        let mut video = Video::new();
+        sys.set_reg(0, video.renderer.write_register(0, 0x100));
+        sys.set_reg(8, 0x8180); // 8bpp map, second screen block below the first
+        sys.mem.vram[..8].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        sys.mem.vram[64..72].fill(9);
+        sys.mem.vram[0x802] = 1;
+        sys.mem.vram[0x1000] = 1;
+        for index in 1..=10 {
+            sys.mem.palette[index * 2] = index as u8;
+        }
+        let mut draw = |sys: &mut System, x, y| {
+            video.renderer.finish_frame();
+            sys.set_reg(0x10, x);
+            sys.set_reg(0x12, y);
+            video.vcount = 0;
+            video.draw_scanline(sys);
+            video.output[0]
+        };
+        assert_eq!(draw(&mut sys, 0, 0), color565(1));
+        assert_eq!(draw(&mut sys, 7, 0), color565(8));
+        sys.mem.palette[16] = 20;
+        assert_eq!(draw(&mut sys, 7, 0), color565(20));
+        assert_eq!(draw(&mut sys, 8, 0), color565(9));
+        assert_eq!(draw(&mut sys, 0, 0), color565(1));
+        assert_eq!(draw(&mut sys, 0, 256), color565(9));
+        sys.mem.vram[64] = 10;
+        assert_eq!(draw(&mut sys, 0, 256), color565(10));
+    }
+
+    #[test]
+    fn vblank_sprite_moves_redraw_old_and_new_bounds_and_matrix_users() {
+        let mut sys = System::new(Vec::new());
+        let mut video = Video::new();
+        sys.set_reg(0, video.renderer.write_register(0, 0x1000));
+        for obj in sys.mem.oam.as_chunks_mut::<8>().0 {
+            obj[1] = 2;
+        }
+        sys.mem.oam[1] = 1; // affine, matrix zero
+        sys.mem.oam[7] = 1; // PA = 1.0
+        sys.mem.oam[31] = 1; // PD = 1.0, held in a disabled entry
+        sys.mem.vram[0x10000] = 1;
+        sys.mem.palette[514] = 7;
+        for (y, pd, expected) in [(0, 1, [7, 0]), (16, 1, [0, 7]), (16, 0, [0, 0])] {
+            sys.mem.oam[0] = y;
+            sys.mem.oam[31] = pd;
+            video.renderer.finish_frame();
+            for line in [0, 16] {
+                video.vcount = line;
+                video.draw_scanline(&sys);
+            }
+            assert_eq!(
+                [video.output[0], video.output[16 * WIDTH]],
+                expected.map(color565)
+            );
+        }
     }
 
     #[test]

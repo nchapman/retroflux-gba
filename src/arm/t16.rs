@@ -38,8 +38,8 @@ pub fn step(cpu: &mut Cpu, sys: &mut System) {
 #[inline(always)]
 pub(super) fn run_step<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System) {
     let opcode = opcode(cpu) & 0xFFFF;
-    advance_pipeline(cpu, sys);
     let mut cycles = prefetch_cycles(sys, cpu);
+    advance_pipeline(cpu, sys);
     match opcode >> 13 {
         0 => shift_or_add_sub(cpu, opcode, &mut cycles, sys),
         1 => immediate_op(cpu, opcode),
@@ -61,7 +61,12 @@ pub(super) fn run_step<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System) {
         6 if opcode & 0x1000 != 0 => {
             let condition = (opcode >> 8 & 0xF) as u8;
             let taken = conditional(cpu, sys, condition, opcode, &mut cycles);
-            if FOLD && taken && opcode & 0x80 != 0 && is_load(cpu.prefetch[0]) {
+            // Probe waits beginning with LDR, LDRB, LDRH or a subroutine call.
+            if FOLD
+                && taken
+                && opcode & 0x80 != 0
+                && matches!(cpu.prefetch[0] >> 11, 13 | 15 | 17 | 30)
+            {
                 cpu.cycles += cycles;
                 repeat_stable_wait(cpu, sys);
                 return;
@@ -270,7 +275,7 @@ fn high_register(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64)
 #[inline(always)]
 fn load_pc_relative(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
     let rd = (opcode >> 8 & 7) as usize;
-    let address = (cpu.r[PC] & !3).wrapping_add((opcode & 0xFF) << 2);
+    let address = literal_address(cpu.r[PC], opcode);
     cpu.r[rd] = sys.load32(cpu, address, cycles);
     *cycles += region_adjust(sys, cpu);
 }
@@ -482,12 +487,17 @@ fn immediate_address(cpu: &Cpu, op: u32, scale: u32) -> u32 {
     base.wrapping_add((op >> 6 & 31) << scale)
 }
 
-fn is_load(op: u32) -> bool {
-    matches!(op >> 11, 13 | 15 | 17) // LDR, LDRB, LDRH with immediate offset
+fn literal_address(pc: u32, op: u32) -> u32 {
+    (pc & !3).wrapping_add((op & 0xff) << 2)
 }
 
 fn stable_load(cpu: &Cpu, op: u32) -> bool {
     let scale = match op >> 11 {
+        9 => {
+            // The probe runs before the decoder advances the Thumb pipeline.
+            let address = literal_address(cpu.r[PC].wrapping_add(2), op);
+            return (8..=13).contains(&(address >> 24));
+        }
         13 => 2,
         15 => 0,
         17 => 1,
@@ -499,10 +509,42 @@ fn stable_load(cpu: &Cpu, op: u32) -> bool {
     matches!(address >> 24, 2 | 3) || (scale == 1 && matches!(address, 0x0400_0004 | 0x0400_0006))
 }
 
+#[test]
+fn literal_probe_checks_the_address_after_pipeline_advance() {
+    let mut cpu = Cpu::new();
+    // LDR r0,[pc,#4] at the very end of the Game Pak window.
+    cpu.r[PC] = 0x0dff_fffc;
+    assert!(!stable_load(&cpu, 0x4801));
+    cpu.r[PC] -= 2;
+    assert!(!stable_load(&cpu, 0x4801));
+    cpu.r[PC] -= 2;
+    assert!(stable_load(&cpu, 0x4801));
+}
+
+// Allow single-register saves and restores only on aligned RAM stacks.
+// A push must rewrite the same word: then even an aliasing load is stable.
+fn stable_stack(cpu: &Cpu, sys: &mut System, op: u32) -> bool {
+    let list = op & 0x1ff;
+    if !list.is_power_of_two() || cpu.r[SP] & 3 != 0 {
+        return false;
+    }
+    if op & 0x800 != 0 {
+        // POP, excluding PC
+        return list != 0x100 && matches!(cpu.r[SP] >> 24, 2 | 3);
+    }
+    let address = cpu.r[SP].wrapping_sub(4);
+    let reg = if list == 0x100 {
+        LR
+    } else {
+        list.trailing_zeros() as usize
+    };
+    matches!(address >> 24, 2 | 3) && sys.read32(cpu, address) == cpu.r[reg]
+}
+
 // Execute a real iteration, admitting only register operations, branches
-// within Game Pak ROM and stable loads. No stores, clock-dependent reads
-// or exceptions. Check each address at the load, not
-// from the final registers: a loop can change and restore its base.
+// within Game Pak ROM and stable memory accesses. No memory changes,
+// clock-dependent reads or exceptions. Check each address at the access:
+// a loop can change and restore its base.
 #[inline(never)]
 fn repeat_stable_wait(cpu: &mut Cpu, sys: &mut System) {
     if cpu.poll.is_some()
@@ -521,6 +563,9 @@ fn repeat_stable_wait(cpu: &mut Cpu, sys: &mut System) {
         match op {
             0..=0x43ff | 0xd000..=0xddff => {}
             0x4600..=0x46ff if op & 0x87 != 0x87 => {} // MOV, not to PC
+            0xf000..=0xffff => {}                      // BL prefix/suffix
+            0x4700..=0x47ff if cpu.r[(op >> 3 & 15) as usize] & 1 != 0 => {} // Thumb BX
+            0xb400..=0xb5ff | 0xbc00..=0xbdff if stable_stack(cpu, sys, op) => {}
             _ if stable_load(cpu, op) => {}
             _ => return,
         }

@@ -196,10 +196,35 @@ fn effect(sys: &System, top: Pixel, lower: Pixel, mask: u16) -> u16 {
     result
 }
 
-#[derive(Default, Clone, Copy)]
+/// Keep OBJ indices until composition, since most may be occluded.
+#[derive(Clone, Copy)]
 pub(super) struct Sprite {
-    pixel: Option<Pixel>,
+    order: u8,
+    index: u8,
+    translucent: bool,
     window: bool,
+}
+
+impl Default for Sprite {
+    fn default() -> Self {
+        Self {
+            order: 32,
+            index: 0,
+            translucent: false,
+            window: false,
+        }
+    }
+}
+
+impl Sprite {
+    fn pixel(self, palette: &[u8]) -> Option<Pixel> {
+        (self.index != 0).then(|| Pixel {
+            order: u16::from(self.order),
+            color: half(palette, 512 + usize::from(self.index) * 2),
+            layer: OBJ,
+            translucent: self.translucent,
+        })
+    }
 }
 
 const SIZES: [[(usize, usize); 4]; 3] = [
@@ -223,6 +248,27 @@ pub(super) struct ObjectRows {
 }
 
 impl ObjectRows {
+    /// If only OAM changed between frames, retain lines untouched by all
+    /// changed objects. Both old and new coverage matter for moving sprites.
+    pub(super) fn changed_lines(old: &[u8], new: &[u8]) -> [bool; super::super::HEIGHT] {
+        let mut dirty = [false; super::super::HEIGHT];
+        for (a, b) in old.as_chunks::<8>().0.iter().zip(new.as_chunks::<8>().0) {
+            if a == b {
+                continue;
+            }
+            if a[6..] != b[6..] {
+                // The fourth halfword can transform an unrelated affine OBJ.
+                return [true; super::super::HEIGHT];
+            }
+            for line in object_lines(a).chain(object_lines(b)) {
+                if let Some(row) = dirty.get_mut(line) {
+                    *row = true;
+                }
+            }
+        }
+        dirty
+    }
+
     fn covering(&mut self, oam: &[u8], y: usize) -> u128 {
         if self.oam != oam {
             self.oam.clear();
@@ -230,21 +276,26 @@ impl ObjectRows {
             self.masks.resize(256, 0);
             self.masks.fill(0);
             for (index, object) in oam.as_chunks::<8>().0.iter().enumerate() {
-                let a = half(object, 0);
-                if a & 0x300 == 0x200 || a >> 14 == 3 || a >> 10 & 3 == 3 {
-                    continue;
-                }
-                let b = half(object, 2);
-                let (_, h) = SIZES[usize::from(a >> 14)][usize::from(b >> 14)];
-                let height = h << usize::from(a & 0x200 != 0);
-                let start = usize::from(a & 255);
-                for line in start..start + height {
-                    self.masks[line & 255] |= 1 << index;
+                for line in object_lines(object) {
+                    self.masks[line] |= 1 << index;
                 }
             }
         }
         self.masks[y]
     }
+}
+
+fn object_lines(object: &[u8; 8]) -> impl Iterator<Item = usize> {
+    let a = half(object, 0);
+    let start = usize::from(a & 255);
+    let height = if a & 0x300 == 0x200 || a >> 14 == 3 || a >> 10 & 3 == 3 {
+        0
+    } else {
+        let b = half(object, 2);
+        let (_, h) = SIZES[usize::from(a >> 14)][usize::from(b >> 14)];
+        h << usize::from(a & 0x200 != 0)
+    };
+    (start..start + height).map(|line| line & 255)
 }
 
 /// Return whether a translucent OBJ can force blending on this line.
@@ -278,7 +329,7 @@ fn objects(sys: &System, y: usize, row: &mut [Sprite], objects: &mut ObjectRows)
         if display & 7 >= 3 && base < 512 {
             continue;
         }
-        let order = (c >> 10 & 3) * 8;
+        let order = ((c >> 10 & 3) * 8) as u8;
         let mosaic = if a & 0x1000 != 0 {
             usize::from(sys.reg(0x4c) >> 8)
         } else {
@@ -318,38 +369,30 @@ fn objects(sys: &System, y: usize, row: &mut [Sprite], objects: &mut ObjectRows)
             let tile = (base + line / 8 * stride + col / 8 * units) & 1023;
             let at = 0x10000 + tile * 32 + line % 8 * 4 * units;
             let index = tile_index(&sys.mem.vram, at, col % 8, wide, usize::from(c >> 12));
-            attr.draw(&mut row[x], index, &sys.mem.palette);
+            attr.draw(&mut row[x], index as u8);
         }
     }
     translucent
 }
 
 struct ObjectPixel {
-    order: u16,
+    order: u8,
     mode: u16,
     display: u16,
 }
 
 impl ObjectPixel {
-    fn draw(&self, dst: &mut Sprite, index: usize, palette: &[u8]) {
+    fn draw(&self, dst: &mut Sprite, index: u8) {
         if self.mode == 2 {
             dst.window |= index != 0 && self.display & 0x8000 != 0;
-        } else if index == 0 {
-            // A transparent texel cannot supply color, but its priority
-            // can lift an earlier OBJ in front of a background or OBJ.
-            if let Some(old) = &mut dst.pixel
-                && self.order < old.order
-            {
-                old.order = self.order;
-                old.translucent = self.mode == 1;
+        } else if self.order < dst.order && (index | dst.index) != 0 {
+            // A transparent texel can promote an earlier OBJ but cannot
+            // supply its own color. Equal priority keeps the first OBJ.
+            if index != 0 {
+                dst.index = index;
             }
-        } else if dst.pixel.is_none_or(|old| old.order > self.order) {
-            dst.pixel = Some(Pixel {
-                color: half(palette, 512 + index * 2),
-                layer: OBJ,
-                order: self.order,
-                translucent: self.mode == 1,
-            });
+            dst.order = self.order;
+            dst.translucent = self.mode == 1;
         }
     }
 }
@@ -394,7 +437,10 @@ impl Renderer {
                 span_start = x;
                 affine_phase = 0;
             }
-            let mut top = sprite.pixel.filter(|_| mask & OBJ != 0).unwrap_or(backdrop);
+            let mut top = sprite
+                .pixel(&sys.mem.palette)
+                .filter(|_| mask & OBJ != 0)
+                .unwrap_or(backdrop);
             let mut lower = backdrop;
             for bg in backgrounds.clone() {
                 if mask & (1 << bg) == 0 || self.enabled[bg] != ENABLED_MAX {
@@ -456,19 +502,19 @@ mod tests {
         sys.set_reg(0x44, 0x00a0);
         sys.set_reg(0x48, 0x2b);
         sys.set_reg(0x4a, 0x3f1d);
-        sys.set_reg(0x52, 0x080b);
-        sys.set_reg(0x54, 7);
         for (i, sprite) in r.sprites.iter_mut().enumerate() {
             sprite.window = i % 7 == 2;
-            sprite.pixel = (i % 3 != 0).then_some(Pixel {
-                layer: OBJ,
-                order: (i as u16 % 4) * 8,
-                color: 0x4210,
-                translucent: false,
-            });
+            if i % 3 != 0 {
+                sprite.order = (i as u8 % 4) * 8;
+                sprite.index = i as u8;
+            }
         }
-        for step in 0..256_u16 {
-            let mode = step >> 7;
+        for step in 0..768_u16 {
+            // Neutral alpha must still suppress brightness on a translucent OBJ.
+            let (weights, fade) = [(0x080b, 7), (0x10, 7), (0x1f, 0)][usize::from(step >> 8)];
+            sys.set_reg(0x52, weights);
+            sys.set_reg(0x54, fade);
+            let mode = step >> 7 & 1;
             sys.set_reg(0, mode | if step & 8 != 0 { 0xb000 } else { 0x1000 });
             sys.set_reg(
                 0x50,
@@ -483,9 +529,7 @@ mod tests {
             let y = usize::from(step % 160);
             let translucent = step & 4 == 0;
             for (i, sprite) in r.sprites.iter_mut().enumerate() {
-                if let Some(p) = &mut sprite.pixel {
-                    p.translucent = translucent && i % 5 == 2;
-                }
+                sprite.translucent = sprite.index != 0 && translucent && i % 5 == 2;
             }
             r.compose_pixels(&sys, y, mode);
             let expected = r.row.clone();
@@ -574,7 +618,7 @@ mod tests {
         sys.mem.palette[514] = 7;
         let mut row = [Sprite::default(); WIDTH];
         objects(&sys, 1, &mut row, &mut ObjectRows::default());
-        let color = |x: usize| row[x].pixel.map(|p| p.color);
+        let color = |x: usize| row[x].pixel(&sys.mem.palette).map(|p| p.color);
         assert_eq!(color(0), None);
         assert_eq!(color(3), Some(7));
         assert_eq!(color(4), None);
@@ -599,8 +643,14 @@ mod tests {
         sys.mem.palette[516] = 9;
         let mut row = [Sprite::default(); WIDTH];
         objects(&sys, 0, &mut row, &mut ObjectRows::default());
-        assert_eq!(row[0].pixel.map(|p| (p.color, p.order)), Some((7, 0)));
-        assert_eq!(row[1].pixel.map(|p| (p.color, p.order)), Some((9, 0)));
+        assert_eq!(
+            row[0].pixel(&sys.mem.palette).map(|p| (p.color, p.order)),
+            Some((7, 0))
+        );
+        assert_eq!(
+            row[1].pixel(&sys.mem.palette).map(|p| (p.color, p.order)),
+            Some((9, 0))
+        );
     }
 
     #[test]

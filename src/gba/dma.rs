@@ -1,4 +1,4 @@
-//! DMA channels 0-3: one element per event, interleaved with the CPU and
+//! DMA channels 0-3: element deadlines interleaved with the CPU and
 //! other devices exactly like the hardware's bus arbitration.
 //!
 //! Enabling a channel arms its first element three cycles later and stops
@@ -20,7 +20,7 @@ const REG_ENABLE: u16 = 1 << 15;
 const DMA_START_DELAY: i64 = 3;
 
 /// One DMA channel's programmed state.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Channel {
     /// Source address of the next element.
     pub source: u32,
@@ -41,7 +41,7 @@ pub struct Channel {
 }
 
 /// The four DMA channels and the transfer in flight.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dma {
     /// Channels 0-3, lowest first in priority.
     pub channel: [Channel; 4],
@@ -301,6 +301,59 @@ fn element_wait(sys: &System, region: usize, width: u32, first: bool) -> i64 {
     }
 }
 
+/// Coalesce sequential video writes while no device can observe the bus.
+/// The first element (non-sequential waits) and last (finish delay) still
+/// take the normal path, as do all transfers with competing DMA channels.
+pub(super) fn video_burst(sys: &mut System) -> bool {
+    let Some(index) = sys.dma.active else {
+        return false;
+    };
+    let ch = sys.dma.channel[index];
+    if !sys.cpu_blocked
+        || ch.next_count < 3
+        || ch.next_count >= ch.count
+        || ch.reg & REG_ENABLE == 0
+        || src_control(ch.reg) != 0
+        || dest_control(ch.reg) != 0
+        || ch.when != sys.timeline.now()
+        || sys.dma.channel.iter().filter(|c| c.next_count != 0).count() != 1
+    {
+        return false;
+    }
+    let source = ch.next_source;
+    let dest = ch.next_dest;
+    let width = width(ch.reg);
+    if (source | dest) & (width - 1) != 0 || !matches!(dest >> 24, 5..=7) {
+        return false;
+    }
+    let cycles = 2
+        + element_wait(sys, (source >> 24) as usize, width, false)
+        + element_wait(sys, (dest >> 24) as usize, width, false);
+    // DMA loses ties to every other device. Only the start of an element
+    // must precede the deadline, not the release of the bus.
+    let until = sys.timeline.next(0).unwrap_or(i64::MAX);
+    if until <= cycles {
+        return false;
+    }
+    let count = i64::from(ch.next_count - 1).min(1 + (until - 1) / cycles);
+    let bytes = count as u32 * width;
+    let Some(value) = sys.dma_video_copy(source, dest, bytes, width) else {
+        return false;
+    };
+    sys.bus = value;
+    sys.dma.transfer_register = value;
+    sys.dma_pc = sys.cpu_pc;
+    let ch = &mut sys.dma.channel[index];
+    ch.next_source += bytes;
+    ch.next_dest += bytes;
+    ch.next_count -= count as u32;
+    ch.when += count * cycles;
+    // Leave time at the last write, with the bus still occupied.
+    sys.timeline.advance((count - 1) * cycles);
+    sys.timeline.schedule_at(Event::Dma, ch.when);
+    true
+}
+
 /// A sound request is already due at the timer overflow, not three cycles later.
 pub(super) fn run_fifo(sys: &mut System, channel: usize, index: usize, late: i64) {
     let mut dma = sys.dma;
@@ -361,6 +414,98 @@ fn run(sys: &mut System, trigger: u16, cycles: i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Stop at the second element, after the non-sequential waits.
+    fn pending_copy(source: u32, dest: u32, control: u16) -> crate::gba::Gba {
+        let mut gba = crate::gba::Gba::new((0..64).collect());
+        let sys = &mut gba.sys;
+        sys.timeline = crate::timeline::Timeline::new();
+        sys.mem.iwram[..64].copy_from_slice(&sys.mem.rom);
+        sys.mem.ewram[..64].copy_from_slice(&sys.mem.rom);
+        gba.cpu.cycles = 0;
+        sys.dma.write_sad(3, source);
+        sys.dma.write_dad(3, dest);
+        sys.dma.write_count(3, 8);
+        sys.dma_write_control(3, REG_ENABLE | control, &mut gba.cpu);
+        sys.timeline.advance(DMA_START_DELAY);
+        assert_eq!(sys.timeline.pop_due(), Some((Event::Dma, 0)));
+        sys.dma_service(&mut gba.cpu, 0);
+        sys.timeline.advance(sys.timeline.next(0).unwrap());
+        assert_eq!(sys.timeline.pop_due(), Some((Event::Dma, 0)));
+        gba
+    }
+
+    #[test]
+    fn video_bursts_match_single_steps_before_and_on_device_deadlines() {
+        for (source, dest, control, cycles) in [
+            (0x0300_0000, 0x0500_0000, 0, 2),
+            (0x0200_0000, 0x0600_0010, 0, 4),
+            (0x0300_0000, 0x0700_0000, 1 << 10, 2),
+            (0x0800_0000, 0x0600_0000, 1 << 10, 8),
+        ] {
+            for (deadline, steps) in [(cycles, 1), (2 * cycles, 2), (2 * cycles + 1, 3), (100, 6)] {
+                let mut burst = pending_copy(source, dest, control);
+                let mut scalar = pending_copy(source, dest, control);
+                for gba in [&mut burst, &mut scalar] {
+                    gba.sys.timeline.schedule(Event::Timer0, deadline, 0);
+                }
+                burst.handle_event(Event::Dma, 0);
+                let sys = &mut scalar.sys;
+                for i in 0..steps {
+                    if i > 0 {
+                        sys.timeline.advance(cycles);
+                        assert_eq!(sys.timeline.pop_due(), Some((Event::Dma, 0)));
+                    }
+                    sys.dma_service(&mut scalar.cpu, 0);
+                }
+                let actual = &mut burst.sys;
+                assert_eq!(actual.timeline.now(), sys.timeline.now());
+                assert_eq!(actual.timeline.until(Event::Dma, 0), Some(cycles));
+                assert_eq!(actual.dma, sys.dma);
+                assert_eq!(actual.bus, sys.bus);
+                assert_eq!(actual.dma_pc, sys.dma_pc);
+                assert_eq!(actual.cpu_blocked, sys.cpu_blocked);
+                assert_eq!(actual.mem.palette, sys.mem.palette);
+                assert_eq!(actual.mem.vram, sys.mem.vram);
+                assert_eq!(actual.mem.oam, sys.mem.oam);
+                for clock in [&mut actual.timeline, &mut sys.timeline] {
+                    clock.advance(clock.next(0).unwrap());
+                }
+                assert_eq!(actual.timeline.pop_due(), sys.timeline.pop_due());
+            }
+        }
+    }
+
+    #[test]
+    fn bursts_reject_competition_side_effects_and_discontinuous_spans() {
+        for (source, dest, control) in [
+            (0x0300_7ff8, 0x0600_0000, 0),      // IWRAM wrap
+            (0x0800_0038, 0x0600_0000, 0),      // ROM end
+            (0x0d00_0000, 0x0600_0000, 0),      // EEPROM
+            (0x0300_0000, 0x0601_7ff8, 0),      // VRAM mirror
+            (0x0300_0000, 0x0400_00a0, 0),      // FIFO
+            (0x0300_0000, 0x0600_0000, 2 << 7), // fixed source
+            (0x0300_0000, 0x0600_0000, 2 << 5), // fixed destination
+        ] {
+            let mut gba = pending_copy(source, dest, control);
+            assert!(!video_burst(&mut gba.sys));
+        }
+        let mut gba = pending_copy(0x0300_0000, 0x0600_0000, 0);
+        gba.sys.dma_write_control(0, REG_ENABLE, &mut gba.cpu);
+        assert_eq!(gba.sys.timeline.pop_due(), Some((Event::Dma, 0)));
+        assert!(!video_burst(&mut gba.sys));
+    }
+
+    #[test]
+    fn irq_refill_keeps_an_in_flight_copy_on_the_single_step_path() {
+        let mut gba = pending_copy(0x0300_0000, 0x0600_0000, 0);
+        let now = gba.sys.timeline.now();
+        gba.cpu.cycles = 2;
+        gba.handle_event(Event::Dma, 0);
+        assert_eq!(gba.sys.timeline.now(), now);
+        assert_eq!(gba.sys.dma.channel[3].next_count, 6);
+        assert_eq!(gba.sys.timeline.next(0), Some(2));
+    }
 
     #[test]
     fn contenders_share_the_bus_release_time_but_not_the_finish_delay() {

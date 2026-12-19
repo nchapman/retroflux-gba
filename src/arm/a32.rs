@@ -38,14 +38,19 @@ fn multiply_stall(sys: &mut System, cpu: &Cpu, wait: i64) -> i64 {
 /// Execute one ARM instruction.
 #[inline(always)]
 pub fn step(cpu: &mut Cpu, sys: &mut System) {
+    run_step::<false>(cpu, sys);
+}
+
+#[inline(always)]
+pub(super) fn run_step<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System) {
     let opcode = opcode(cpu);
+    let mut cycles = prefetch_cycles(sys, cpu);
     advance_pipeline(cpu, sys);
     let condition = (opcode >> 28) as u8;
     if condition != 0xE && !cpu.condition(condition) {
-        cpu.cycles += prefetch_cycles(sys, cpu);
+        cpu.cycles += cycles;
         return;
     }
-    let mut cycles = prefetch_cycles(sys, cpu);
     match opcode >> 25 & 7 {
         // Bits 7 and 4 both set leave the data-processing space: multiplies
         // (bits 6-5 clear, bits 11-8 = 1001), swaps (bits 11-8 clear) and
@@ -59,13 +64,49 @@ pub fn step(cpu: &mut Cpu, sys: &mut System) {
         1 => data_processing(cpu, sys, opcode, &mut cycles),
         2 | 3 => load_store(cpu, sys, opcode, &mut cycles),
         4 => block_transfer(cpu, sys, opcode, &mut cycles),
-        5 => branch(cpu, sys, opcode, &mut cycles),
+        5 => {
+            branch(cpu, sys, opcode, &mut cycles);
+            cpu.cycles += cycles;
+            if FOLD && matches!(cpu.prefetch[1], 0x8aff_fffd | 0x1aff_fffd) {
+                repeat_countdown(cpu, sys);
+            }
+            return;
+        }
         // Coprocessor loads, stores and register transfers have no effect.
         6 => {}
         _ if opcode & 0x0100_0000 != 0 => sys.swi(cpu, (opcode >> 16) as u8),
         _ => {}
     }
     cpu.cycles += cycles;
+}
+
+/// Fold complete iterations of `subs Rn,Rn,#step; bhi/bne .-4` after
+/// the taken branch. Both instructions are now queued, even on entry from
+/// self-modifying code. Every taken branch restores this same pipeline.
+#[inline(never)]
+fn repeat_countdown(cpu: &mut Cpu, sys: &System) {
+    let sub = cpu.prefetch[0];
+    let rd = (sub >> 12 & 15) as usize;
+    if sub >> 20 != 0xe25 || rd == PC || rd != (sub >> 16 & 15) as usize {
+        return;
+    }
+    let step = super::ops::arm_immediate(sub);
+    let (nonseq, seq) = sys.code_waits(cpu);
+    // Two sequential advances, then the non-sequential/sequential refill.
+    let period = 4 + nonseq + 3 * seq;
+    let remaining = cpu.next_event.saturating_sub(cpu.cycles);
+    if step == 0 || remaining < period {
+        return;
+    }
+    // Leave zero, underflow and any partial iteration to normal execution.
+    let taken = cpu.r[rd].saturating_sub(1) / step;
+    let count = i64::from(taken).min(remaining / period);
+    if count != 0 {
+        let result = cpu.r[rd] - count as u32 * step;
+        subtraction_flags(cpu, result + step, step, result);
+        cpu.r[rd] = result;
+        cpu.cycles += count * period;
+    }
 }
 
 /// Multiply, multiply-long and swap encodings: bits 7-4 = 1001 with bits 6-5
@@ -97,13 +138,16 @@ fn is_psr_transfer(opcode: u32) -> bool {
 
 #[inline(always)]
 fn data_processing(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
-    if opcode & 0x0FFF_FFF0 == 0x012F_FF10 {
-        *cycles += bx(cpu, sys, cpu.r[(opcode & 0xF) as usize]);
-        return;
-    }
-    if is_psr_transfer(opcode) {
-        psr_transfer(cpu, sys, opcode);
-        return;
+    // BX and status transfers occupy the test-op space with S clear.
+    if opcode & 0x0190_0000 == 0x0100_0000 {
+        if opcode & 0x0FFF_FFF0 == 0x012F_FF10 {
+            *cycles += bx(cpu, sys, cpu.r[(opcode & 0xF) as usize]);
+            return;
+        }
+        if is_psr_transfer(opcode) {
+            psr_transfer(cpu, sys, opcode);
+            return;
+        }
     }
     let register_shift = opcode & 0x0200_0010 == 0x0000_0010;
     if register_shift {
