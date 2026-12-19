@@ -10,7 +10,7 @@ frames)**. A reference self-match is not candidate parity.
 Keep Retroflux GB's separation of native machine, SDK adapter and libretro
 export. Do not reuse the GB CPU, display schedule or boot state. Implement
 independently from documented hardware behavior and measured output, not by
-translating mGBA. Use [Retroflux's shared components](https://github.com/nchapman/retroflux/blob/e8c98aa305e39868ea3544d657259e9fe623817a/docs/authoring-patterns.md)
+translating mGBA. Use [Retroflux's shared components](https://github.com/nchapman/retroflux/blob/75cb0559868b9c61e3758f88b5e39c1186c3d47f/docs/authoring-patterns.md)
 for codecs, inspection and conformance where useful.
 
 ```text
