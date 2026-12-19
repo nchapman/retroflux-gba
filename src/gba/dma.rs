@@ -427,6 +427,7 @@ mod tests {
         sys.timeline = crate::timeline::Timeline::new();
         sys.mem.iwram[..64].copy_from_slice(&sys.mem.rom);
         sys.mem.ewram[..64].copy_from_slice(&sys.mem.rom);
+        sys.mem.vram[..64].copy_from_slice(&sys.mem.rom);
         gba.cpu.cycles = 0;
         sys.dma.write_sad(3, source);
         sys.dma.write_dad(3, dest);
@@ -447,6 +448,8 @@ mod tests {
             (0x0200_0000, 0x0600_0010, 0, 4),
             (0x0300_0000, 0x0700_0000, 1 << 10, 2),
             (0x0800_0000, 0x0600_0000, 1 << 10, 8),
+            (0x0600_0000, 0x0600_a000, 0, 2),
+            (0x0600_0020, 0x0600_0000, 1 << 10, 4),
         ] {
             for (deadline, steps) in [(cycles, 1), (2 * cycles, 2), (2 * cycles + 1, 3), (100, 6)] {
                 let mut burst = pending_copy(source, dest, control);
@@ -488,6 +491,9 @@ mod tests {
             (0x0800_0038, 0x0600_0000, 0),      // ROM end
             (0x0d00_0000, 0x0600_0000, 0),      // EEPROM
             (0x0300_0000, 0x0601_7ff8, 0),      // VRAM mirror
+            (0x0601_7ff8, 0x0600_0000, 0),      // mirrored VRAM source
+            (0x0600_0000, 0x0600_0004, 0),      // forward overlap
+            (0x0602_0000, 0x0600_0004, 0),      // overlap through an alias
             (0x0300_0000, 0x0400_00a0, 0),      // FIFO
             (0x0300_0000, 0x0600_0000, 2 << 7), // fixed source
             (0x0300_0000, 0x0600_0000, 2 << 5), // fixed destination

@@ -236,6 +236,52 @@ impl System {
         mode: Block,
         cycles: &mut i64,
     ) -> u32 {
+        // Full-descending stacks in IWRAM have no bus waits. Handle
+        // the usual sparse saves without setting up a general bus transfer.
+        if address >> 24 == 3
+            && list != 0
+            && (mode == Block::POP || (mode == Block::PUSH && list & 0x8000 == 0))
+        {
+            let count = list.count_ones();
+            let start = if mode.load {
+                address
+            } else {
+                address - count * 4
+            };
+            let offset = (start & (IWRAM_SIZE - 4)) as usize;
+            if start >> 24 == 3
+                && let Some(data) = self.mem.iwram.get_mut(offset..offset + 4 * count as usize)
+            {
+                let mut pending = list;
+                for word in data.as_chunks_mut::<4>().0 {
+                    let reg = &mut cpu.r[pending.trailing_zeros() as usize];
+                    pending &= pending - 1;
+                    if mode.load {
+                        *reg = u32::from_le_bytes(*word);
+                    } else {
+                        *word = reg.to_le_bytes();
+                    }
+                }
+                *cycles += prefetch_stall(self, cpu, i64::from(count) + i64::from(mode.load));
+                return if mode.load {
+                    address + count * 4
+                } else {
+                    start
+                };
+            }
+        }
+        self.transfer_general(cpu, address, list, mode, cycles)
+    }
+
+    #[inline(never)]
+    fn transfer_general(
+        &mut self,
+        cpu: &mut Cpu,
+        address: u32,
+        list: u16,
+        mode: Block,
+        cycles: &mut i64,
+    ) -> u32 {
         let mut address = address;
         let count = if list == 0 { 1 } else { list.count_ones() } as i64;
         let step = if mode.up { 4i64 } else { -4i64 };
@@ -314,7 +360,7 @@ impl System {
         let first = list.trailing_zeros() as usize;
         let count = list.count_ones() as usize;
         let sparse = first + count != 16 - list.leading_zeros() as usize;
-        if (!load && list & 0x8000 != 0) || (sparse && address >> 24 != 3) {
+        if (!load && list & 0x8000 != 0) || sparse {
             return false;
         }
         let region = address >> 24;
@@ -331,20 +377,6 @@ impl System {
         let Some(data) = memory.get_mut(offset..offset + 4 * count) else {
             return false;
         };
-        // Stack saves often append LR or PC to a range of low registers.
-        if sparse {
-            let mut pending = list;
-            for word in data.as_chunks_mut::<4>().0 {
-                let reg = &mut cpu.r[pending.trailing_zeros() as usize];
-                pending &= pending - 1;
-                if load {
-                    *reg = u32::from_le_bytes(*word);
-                } else {
-                    *word = reg.to_le_bytes();
-                }
-            }
-            return true;
-        }
         let regs = &mut cpu.r[first..first + count];
         if load {
             for (reg, word) in regs.iter_mut().zip(data.as_chunks::<4>().0) {
@@ -537,6 +569,7 @@ impl System {
     }
 
     /// Read a word, rotated for unaligned addresses, charging `cycles`.
+    #[inline(always)]
     pub fn load32(&mut self, cpu: &Cpu, address: u32, cycles: &mut i64) -> u32 {
         let (value, wait) = self.access32(cpu, address);
         self.finish_load(cpu, address, wait, cycles);
@@ -552,6 +585,7 @@ impl System {
     }
 
     /// Read a byte, charging `cycles`.
+    #[inline(always)]
     pub fn load8(&mut self, cpu: &Cpu, address: u32, cycles: &mut i64) -> u32 {
         let (value, wait) = self.access8(cpu, address);
         self.finish_load(cpu, address, wait, cycles);
@@ -582,7 +616,25 @@ impl System {
     }
 
     /// 32-bit read returning the region's wait alongside the value.
+    #[inline(always)]
     fn access32(&mut self, cpu: &Cpu, address: u32) -> (u32, i64) {
+        let wait = &self.mem.wait;
+        match address >> 24 {
+            2 => (
+                read_u32(&self.mem.ewram, address & (EWRAM_SIZE - 4)),
+                i64::from(wait.nonseq32[2]),
+            ),
+            3 => (read_u32(&self.mem.iwram, address & (IWRAM_SIZE - 4)), 0),
+            8..=13 => {
+                let region = (address >> 24) as usize;
+                (self.read_cart(address, 4), i64::from(wait.nonseq32[region]))
+            }
+            _ => self.access32_other(cpu, address),
+        }
+    }
+
+    #[inline(never)]
+    fn access32_other(&mut self, cpu: &Cpu, address: u32) -> (u32, i64) {
         let wait = self.mem.wait;
         match address >> 24 {
             0 if address < BIOS_SIZE => {
@@ -593,11 +645,6 @@ impl System {
                 };
                 (value, 0)
             }
-            2 => (
-                read_u32(&self.mem.ewram, address & (EWRAM_SIZE - 4)),
-                i64::from(wait.nonseq32[2]),
-            ),
-            3 => (read_u32(&self.mem.iwram, address & (IWRAM_SIZE - 4)), 0),
             4 => (io::read32(self, cpu, address), 0),
             5 => (
                 read_u32(&self.mem.palette, address & (PALETTE_SIZE - 4)),
@@ -608,10 +655,6 @@ impl System {
                 (value, 1 + stall)
             }
             7 => (read_u32(&self.mem.oam, address & (OAM_SIZE - 4)), 0),
-            8..=13 => {
-                let region = (address >> 24) as usize;
-                (self.read_cart(address, 4), i64::from(wait.nonseq32[region]))
-            }
             14..=15 => {
                 let value = self.load8(cpu, address, &mut 0);
                 (
@@ -765,7 +808,28 @@ impl System {
     }
 
     /// 8-bit read returning the region's wait alongside the value.
+    #[inline(always)]
     fn access8(&mut self, cpu: &Cpu, address: u32) -> (u32, i64) {
+        let wait = &self.mem.wait;
+        match address >> 24 {
+            2 => (
+                u32::from(self.mem.ewram[(address & (EWRAM_SIZE - 1)) as usize]),
+                i64::from(wait.nonseq16[2]),
+            ),
+            3 => (
+                u32::from(self.mem.iwram[(address & (IWRAM_SIZE - 1)) as usize]),
+                0,
+            ),
+            8..=13 => {
+                let region = (address >> 24) as usize;
+                (self.read_cart(address, 1), i64::from(wait.nonseq16[region]))
+            }
+            _ => self.access8_other(cpu, address),
+        }
+    }
+
+    #[inline(never)]
+    fn access8_other(&mut self, cpu: &Cpu, address: u32) -> (u32, i64) {
         let wait = self.mem.wait;
         match address >> 24 {
             0 if address < BIOS_SIZE => {
@@ -776,14 +840,6 @@ impl System {
                 };
                 (value, 0)
             }
-            2 => (
-                u32::from(self.mem.ewram[(address & (EWRAM_SIZE - 1)) as usize]),
-                i64::from(wait.nonseq16[2]),
-            ),
-            3 => (
-                u32::from(self.mem.iwram[(address & (IWRAM_SIZE - 1)) as usize]),
-                0,
-            ),
             4 => (
                 u32::from(io::read(self, cpu, address & 0xFFFE) >> ((address & 1) * 8) & 0xFF),
                 0,
@@ -810,10 +866,6 @@ impl System {
                 u32::from(self.mem.oam[(address & (OAM_SIZE - 1)) as usize]),
                 0,
             ),
-            8..=13 => {
-                let region = (address >> 24) as usize;
-                (self.read_cart(address, 1), i64::from(wait.nonseq16[region]))
-            }
             14..=15 => (
                 u32::from(self.mem.save.read(address, self.sys_time(cpu))),
                 i64::from(wait.nonseq16[address as usize >> 24]),
@@ -830,6 +882,21 @@ impl System {
     /// Copy an aligned DMA or firmware span and return the transferred data.
     /// Mirror crossings, out-of-image reads and EEPROM need the ordinary bus path.
     pub(super) fn copy_to_video(&mut self, source: u32, dest: u32, bytes: u32) -> Option<&[u8]> {
+        if source >> 24 == 6 && dest >> 24 == 6 {
+            // Mask first: mirrors can alias. Overlapping DMA must read back
+            // earlier writes in bus order, not behave like memmove.
+            let span = |address: u32| {
+                let start = (address & 0x1_ffff) as usize;
+                start..start + bytes as usize
+            };
+            let [data, target] = self
+                .mem
+                .vram
+                .get_disjoint_mut([span(source), span(dest)])
+                .ok()?;
+            self.video.renderer.store(target, 0, data);
+            return Some(data);
+        }
         let (memory, offset) = match source >> 24 {
             2 => (&self.mem.ewram, source & (EWRAM_SIZE - 1)),
             3 => (&self.mem.iwram, source & (IWRAM_SIZE - 1)),

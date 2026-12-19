@@ -1,18 +1,22 @@
 //! Compare the Thumb wait probe with instruction-at-a-time execution.
 use native_retroflux_gba::arm::{self, PSR_T};
-use native_retroflux_gba::gba::Gba;
+use native_retroflux_gba::gba::{Gba, io};
 
 const PORT: u32 = 0x0d00_0000;
 
 fn poller() -> Gba {
     // ldrh r0,[r1]; cmp r10,r0; beq start; movs r3,#1; b .
-    let code = [0x8808_u16, 0x4582, 0xd0fc, 0x2301, 0xe7fe];
-    let mut image: Vec<_> = code.into_iter().flat_map(u16::to_le_bytes).collect();
+    let mut gba = thumb(&[0x8808, 0x4582, 0xd0fc, 0x2301, 0xe7fe]);
+    gba.cpu.r[1] = PORT;
+    gba
+}
+
+fn thumb(code: &[u16]) -> Gba {
+    let mut image: Vec<_> = code.iter().copied().flat_map(u16::to_le_bytes).collect();
     image.resize(256, 0);
     let mut gba = Gba::new(image);
     gba.cpu.cpsr |= PSR_T;
     gba.cpu.jump(&mut gba.sys, 0x0800_0000);
-    gba.cpu.r[1] = PORT;
     gba
 }
 
@@ -42,6 +46,7 @@ fn compare(fast: &mut Gba, slow: &mut Gba, deadline: i64) {
     assert_eq!(fast.cpu.r, slow.cpu.r);
     assert_eq!(fast.cpu.cpsr, slow.cpu.cpsr);
     assert_eq!(fast.cpu.prefetch, slow.cpu.prefetch);
+    assert_eq!(fast.cpu.active_region, slow.cpu.active_region);
     assert_eq!(fast.sys.last_prefetched_pc, slow.sys.last_prefetched_pc);
 }
 
@@ -67,4 +72,43 @@ fn dummy_bits_are_not_stable_status_reads() {
     }
     compare(&mut fast, &mut slow, 500);
     assert_eq!(fast.cpu.r[3], 1);
+}
+
+#[test]
+fn conditional_branches_match_single_steps_at_the_event_boundary() {
+    for condition in 0..14 {
+        // Branch forward over a MOV, or fall through with both slots live.
+        let code = [0xd000 | condition << 8, 0x2101, 0x2202, 0x2303];
+        let (mut fast, mut slow) = (thumb(&code), thumb(&code));
+        for flags in 0..16 {
+            for gba in [&mut fast, &mut slow] {
+                gba.cpu.cpsr = (gba.cpu.cpsr & 0x0fff_ffff) | flags << 28;
+                gba.cpu.jump(&mut gba.sys, 0x0800_0000);
+            }
+            let deadline = fast.cpu.cycles + 1;
+            compare(&mut fast, &mut slow, deadline);
+        }
+    }
+}
+
+#[test]
+fn byte_wait_resamples_video_latches_after_an_event() {
+    // ldrb r0,[r1]; cmp r0,#0; beq start; movs r3,#1; b .
+    let code = [0x7808, 0x2800, 0xd0fc, 0x2301, 0xe7fe];
+    for offset in [io::VCOUNT, io::DISPSTAT, io::DISPSTAT + 1] {
+        let (mut fast, mut slow) = (thumb(&code), thumb(&code));
+        for gba in [&mut fast, &mut slow] {
+            gba.cpu.r[1] = 0x0400_0000 + offset;
+            gba.sys.set_reg(offset & !1, 0);
+        }
+        for deadline in (103..1500).step_by(137) {
+            compare(&mut fast, &mut slow, deadline);
+            assert_eq!(fast.cpu.r[3], 0);
+        }
+        for gba in [&mut fast, &mut slow] {
+            gba.sys.set_reg(offset & !1, 1 << (8 * (offset & 1)));
+        }
+        compare(&mut fast, &mut slow, 1700);
+        assert_eq!(fast.cpu.r[3], 1);
+    }
 }

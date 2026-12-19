@@ -1,4 +1,4 @@
-//! Accelerate the incrementing CpuSet and CpuFastSet loops in bios.S.
+//! Accelerate CpuSet and CpuFastSet loops in bios.S.
 //! Enter immediately after a taken BLT, when the pipeline has just refilled.
 use crate::arm::{Cpu, PC, ops::subtraction_flags};
 use crate::gba::System;
@@ -72,13 +72,61 @@ pub(crate) fn repeat_video_copy(cpu: &mut Cpu, sys: &mut System) {
     cpu.cycles += count * period;
 }
 
+/// CpuFastSet's fixed-source loop: CMP; STMLT r1!,{r3-r10}; BLT.
+/// Use the live register pattern, even if an interrupt changed part of it.
+#[inline(never)]
+pub(crate) fn repeat_ram_fill(cpu: &mut Cpu, sys: &mut System) {
+    let dest = cpu.r[1];
+    let end = cpu.r[2];
+    if cpu.prefetch != [0xe151_0002, 0xb8a1_07f8]
+        || sys.fetch(cpu, cpu.r[PC].wrapping_add(4)) != 0xbaff_fffc
+        || dest & 3 != 0
+        || (end as i32) <= dest as i32
+    {
+        return;
+    }
+    let region = (dest >> 24) as usize;
+    let ram = match region {
+        2 => &mut sys.mem.ewram,
+        3 => &mut sys.mem.iwram,
+        _ => return,
+    };
+    // Three instructions and two branch refill cycles, plus eight stores.
+    let seq = i64::from(sys.mem.wait.seq32[region]);
+    let period = 5 + 8 * (1 + seq) + seq - i64::from(sys.mem.wait.nonseq32[region]);
+    let remaining = cpu.next_event.saturating_sub(cpu.cycles);
+    if period <= 0 || remaining < period {
+        return;
+    }
+    let count = (remaining / period).min(i64::from((end - dest) / 32));
+    let bytes = count as u32 * 32;
+    let offset = dest as usize & (ram.len() - 1);
+    let Some(span) = ram.get_mut(offset..offset + bytes as usize) else {
+        return;
+    };
+    if span.is_empty() {
+        return;
+    }
+    for block in span.as_chunks_mut::<32>().0 {
+        for (word, reg) in block.as_chunks_mut::<4>().0.iter_mut().zip(&cpu.r[3..11]) {
+            *word = reg.to_le_bytes();
+        }
+    }
+    let compared = dest + bytes - 32;
+    subtraction_flags(cpu, compared, end, compared.wrapping_sub(end));
+    cpu.r[1] += bytes;
+    cpu.cycles += count * period;
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{arm, gba::Gba};
 
     #[test]
-    fn firmware_video_loops_match_single_steps_at_device_deadlines() {
+    fn firmware_loops_match_single_steps_at_device_deadlines() {
         for (start, source, dest, stride) in [
+            (0x2dc, 0, 0x0200_0080, 32),
+            (0x2dc, 0, 0x0300_7fc0, 32),
             (0x290, 0x0300_0000, 0x0700_0000, 2),
             (0x290, 0x0800_0000, 0x0600_0000, 2),
             (0x278, 0x0200_0000, 0x0500_0000, 4),
@@ -97,6 +145,7 @@ mod tests {
                 gba.cpu.r[12] = source;
                 gba.cpu.r[1] = dest;
                 gba.cpu.r[5] = dest;
+                gba.cpu.r[10] = 0xaabb_ccdd;
                 gba.cpu.r[if stride == 32 { 2 } else { 4 }] = dest + 11 * stride;
                 gba
             };
@@ -112,6 +161,8 @@ mod tests {
                 assert_eq!(fast.cpu.r, slow.cpu.r);
                 assert_eq!(fast.cpu.cpsr, slow.cpu.cpsr);
                 assert_eq!(fast.cpu.prefetch, slow.cpu.prefetch);
+                assert_eq!(fast.sys.mem.iwram, slow.sys.mem.iwram);
+                assert_eq!(fast.sys.mem.ewram, slow.sys.mem.ewram);
                 assert_eq!(fast.sys.mem.palette, slow.sys.mem.palette);
                 assert_eq!(fast.sys.mem.vram, slow.sys.mem.vram);
                 assert_eq!(fast.sys.mem.oam, slow.sys.mem.oam);

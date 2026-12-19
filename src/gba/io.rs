@@ -113,6 +113,9 @@ fn timer_slot(address: u32, base: u32) -> Option<usize> {
 /// 16-bit register read at an even offset within the I/O block.
 pub fn read(sys: &mut System, cpu: &Cpu, address: u32) -> u16 {
     let address = address & (SIZE_IO - 1) & !1;
+    if matches!(address, IE | IF | IME | DISPSTAT | VCOUNT) {
+        return sys.reg(address);
+    }
     if let Some(timer) = timer_slot(address, TM0CNT_LO) {
         return sys.timer_read_counter(timer, cpu);
     }
@@ -172,6 +175,16 @@ fn write_master_sound(sys: &mut System, value: u16) {
 /// 16-bit register write.
 pub fn write(sys: &mut System, cpu: &mut Cpu, address: u32, value: u16) {
     let address = address & (SIZE_IO - 1);
+    if matches!(address, IE | IF | IME) {
+        let stored = match address {
+            IF => sys.reg(IF) & !value,
+            IME => value & 1,
+            _ => value,
+        };
+        sys.set_reg(address, stored);
+        sys.test_cpu_irq(cpu, 1);
+        return;
+    }
     if address < SOUND1CNT_LO && !(DISPSTAT..=VCOUNT).contains(&address) {
         let stored = sys.video.renderer.write_register(address, value);
         sys.set_reg(address, stored);
@@ -204,18 +217,6 @@ pub fn write(sys: &mut System, cpu: &mut Cpu, address: u32, value: u16) {
             test_keypad_irq(sys);
         }
         WAITCNT => write_waitcnt(sys, value),
-        IE => {
-            sys.set_reg(IE, value);
-            sys.test_cpu_irq(cpu, 1);
-        }
-        IF => {
-            sys.set_reg(IF, sys.reg(IF) & !value);
-            sys.test_cpu_irq(cpu, 1);
-        }
-        IME => {
-            sys.set_reg(IME, value & 1);
-            sys.test_cpu_irq(cpu, 1);
-        }
         POSTFLG => {
             if cpu.active_region == 0 && sys.reg(POSTFLG) != 0 && value & 0x8000 == 0 {
                 halt(sys, cpu);

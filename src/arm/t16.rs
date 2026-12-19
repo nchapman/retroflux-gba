@@ -39,6 +39,19 @@ pub fn step(cpu: &mut Cpu, sys: &mut System) {
 pub(super) fn run_step<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System) {
     let opcode = opcode(cpu) & 0xFFFF;
     let mut cycles = prefetch_cycles(sys, cpu);
+    // Taken ROM branches replace both slots without observing the discarded
+    // fetch. Keep the normal advance for BIOS exits and traps.
+    if FOLD && (0xd000..0xde00).contains(&opcode) && (8..=13).contains(&cpu.active_region) {
+        let condition = (opcode >> 8 & 0xF) as u8;
+        if cpu.condition(condition) {
+            cpu.r[PC] = cpu.r[PC].wrapping_add(2);
+            taken_branch::<FOLD>(cpu, sys, condition, opcode, cycles);
+        } else {
+            advance_pipeline(cpu, sys);
+            cpu.cycles += cycles;
+        }
+        return;
+    }
     advance_pipeline(cpu, sys);
     match opcode >> 13 {
         0 => shift_or_add_sub(cpu, opcode, &mut cycles, sys),
@@ -60,16 +73,14 @@ pub(super) fn run_step<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System) {
         }
         6 if opcode & 0x1000 != 0 => {
             let condition = (opcode >> 8 & 0xF) as u8;
-            let taken = conditional(cpu, sys, condition, opcode, &mut cycles);
-            // Probe waits beginning with LDR, LDRB, LDRH or a subroutine call.
-            if FOLD
-                && taken
-                && opcode & 0x80 != 0
-                && matches!(cpu.prefetch[0] >> 11, 13 | 15 | 17 | 30)
-            {
-                cpu.cycles += cycles;
-                repeat_stable_wait(cpu, sys);
-                return;
+            match condition {
+                0xF => sys.swi(cpu, opcode as u8),
+                0xE => cpu.raise_undefined(sys),
+                _ if cpu.condition(condition) => {
+                    taken_branch::<FOLD>(cpu, sys, condition, opcode, cycles);
+                    return;
+                }
+                _ => {}
             }
         }
         6 => block_transfer(cpu, sys, opcode, &mut cycles),
@@ -462,31 +473,31 @@ fn block_transfer(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64
     }
 }
 
-/// Conditional branch, software interrupt (0xDF) or an undefined 0xDE.
 #[inline(always)]
-fn conditional(
+fn taken_branch<const FOLD: bool>(
     cpu: &mut Cpu,
     sys: &mut System,
     condition: u8,
     opcode: u32,
-    cycles: &mut i64,
-) -> bool {
+    cycles: i64,
+) {
     let offset = (opcode as u8 as i8 as i32) << 1;
-    match condition {
-        0xF => sys.swi(cpu, opcode as u8),
-        0xE => cpu.raise_undefined(sys),
-        _ if cpu.condition(condition) => {
-            let target = cpu.r[PC].wrapping_add(offset as u32);
-            let poll = (condition == 0 && offset <= -10 && (8..=13).contains(&cpu.active_region))
-                .then(|| ram_poll(cpu, sys, target))
-                .flatten();
-            *cycles += cpu.write_pc(sys, target);
-            cpu.poll = poll;
-            return true;
-        }
-        _ => {}
+    let target = cpu.r[PC].wrapping_add(offset as u32);
+    let poll = (condition == 0 && offset <= -10 && (8..=13).contains(&cpu.active_region))
+        .then(|| ram_poll(cpu, sys, target))
+        .flatten();
+    cpu.cycles += cycles + cpu.write_pc(sys, target);
+    cpu.poll = poll;
+    // Probe loads and calls in equality waits or short loops (e.g. load,
+    // compare, branch). Longer relational loops are usually counted work:
+    // probing them sends every iteration through the single-step decoder.
+    if FOLD
+        && (condition <= 1 || offset >= -8)
+        && offset < 0
+        && matches!(cpu.prefetch[0] >> 11, 13 | 15 | 17 | 30)
+    {
+        repeat_stable_wait(cpu, sys);
     }
-    false
 }
 
 fn immediate_address(cpu: &Cpu, op: u32, scale: u32) -> u32 {
@@ -519,7 +530,7 @@ fn stable_load(cpu: &Cpu, sys: &System, op: u32) -> bool {
     }
     // DISPSTAT and VCOUNT are plain halfword latches updated only at
     // device events. Other I/O may sample the clock or have side effects.
-    matches!(address >> 24, 2 | 3) || (scale == 1 && matches!(address, 0x0400_0004 | 0x0400_0006))
+    matches!(address >> 24, 2 | 3) || (scale <= 1 && matches!(address, 0x0400_0004..=0x0400_0007))
 }
 
 #[test]

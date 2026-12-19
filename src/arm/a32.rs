@@ -6,8 +6,8 @@
 //! a sequential fetch of the target region.
 
 use super::ops::{
-    addition_carry_flags, addition_flags, arm_shifted_operand, logical_flags, rotate_right, set_nz,
-    subtraction_carry_flags, subtraction_flags,
+    addition_carry_flags, addition_flags, arm_immediate, arm_shifted_operand, logical_flags,
+    rotate_right, set_nz, subtraction_carry_flags, subtraction_flags,
 };
 use super::{
     Cpu, FLAG_C, LR, MODE_SYSTEM, MODE_USER, PC, PSR_F, PSR_I, PSR_T, advance_pipeline, opcode,
@@ -43,24 +43,29 @@ pub fn step(cpu: &mut Cpu, sys: &mut System) {
 
 #[inline(always)]
 pub(super) fn run_step<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System) {
+    if FOLD && cpu.active_region == 3 {
+        run_iwram(cpu, sys);
+        return;
+    }
     let opcode = opcode(cpu);
-    let mut cycles = prefetch_cycles(sys, cpu);
+    let cycles = prefetch_cycles(sys, cpu);
     advance_pipeline(cpu, sys);
     let condition = (opcode >> 28) as u8;
     if condition != 0xE && !cpu.condition(condition) {
         cpu.cycles += cycles;
         return;
     }
+    execute::<FOLD>(cpu, sys, opcode, cycles);
+}
+
+#[inline(always)]
+fn execute<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, opcode: u32, mut cycles: i64) {
     match opcode >> 25 & 7 {
         // Bits 7 and 4 both set leave the data-processing space: multiplies
         // (bits 6-5 clear, bits 11-8 = 1001), swaps (bits 11-8 clear) and
         // halfword transfers (bits 6-5 nonzero).
         0 if opcode & 0x10 == 0 || opcode & 0x80 == 0 => {
             data_processing(cpu, sys, opcode, &mut cycles)
-        }
-        0 if FOLD && plain_mul(opcode) && cpu.active_region == 3 => {
-            run_registers(cpu, sys, opcode);
-            return;
         }
         0 if is_multiply(opcode) => multiply_group(cpu, sys, opcode, &mut cycles),
         0 if opcode & 0x60 == 0 => cpu.raise_undefined(sys),
@@ -75,6 +80,8 @@ pub(super) fn run_step<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System) {
                 repeat_countdown(cpu, sys);
             } else if FOLD && opcode == 0xbaff_fffb && cpu.active_region == 0 {
                 crate::gba::bios::repeat_video_copy(cpu, sys);
+            } else if FOLD && opcode == 0xbaff_fffc && cpu.active_region == 0 {
+                crate::gba::bios::repeat_ram_fill(cpu, sys);
             }
             return;
         }
@@ -105,57 +112,58 @@ fn iwram_mul(cpu: &mut Cpu, op: u32) -> i64 {
 /// Keep the pipeline local through IWRAM arithmetic. Materialize it before
 /// bus accesses, which can observe the queue or change the next deadline.
 #[inline(never)]
-fn run_registers(cpu: &mut Cpu, sys: &mut System, first: u32) {
-    let mut cycles = cpu.cycles + 1 + iwram_mul(cpu, first);
+fn run_iwram(cpu: &mut Cpu, sys: &mut System) {
+    // IWRAM has no fetch waits. Keep PC current for register operands,
+    // even when the queue and cycle counter need not be written back.
+    let mut cycles = cpu.cycles;
     let [mut op, mut next] = cpu.prefetch;
     let mut pc = cpu.r[PC];
     while cycles < cpu.next_event && cpu.active_region == 3 && !cpu.thumb() {
         let rd = (op >> 12 & 15) as usize;
         let rn = (op >> 16 & 15) as usize;
-        let rm = (op & 15) as usize;
-        match op >> 20 {
-            0xe00 if plain_mul(op) => {
-                cpu.r[PC] = pc.wrapping_add(4);
-                cycles += iwram_mul(cpu, op);
+        pc = pc.wrapping_add(4);
+        cpu.r[PC] = pc;
+        let cond = (op >> 28) as u8;
+        if cond == 14 || cpu.condition(cond) {
+            match op >> 20 & 255 {
+                0 if plain_mul(op) => cycles += iwram_mul(cpu, op),
+                // Common flag-preserving operations bypass the full ALU.
+                0x08 if op & 0x10 == 0 && rd != PC => {
+                    let m = arm_shifted_operand(cpu, op, cpu.cpsr >> 29 & 1).0;
+                    cpu.r[rd] = cpu.r[rn].wrapping_add(m);
+                }
+                0x28 if rd != PC => cpu.r[rd] = cpu.r[rn].wrapping_add(arm_immediate(op)),
+                0x38 if rd != PC => cpu.r[rd] = cpu.r[rn] | arm_immediate(op),
+                0x3a if rd != PC => cpu.r[rd] = arm_immediate(op),
+                0x3c if rd != PC => cpu.r[rd] = cpu.r[rn] & !arm_immediate(op),
+                // Exclude register shifts, special encodings (BX, PSR) and PC writes.
+                0x00..=0x3f
+                    if op & 0x0200_0010 != 0x10 && op & 0x0190_0000 != 0x0100_0000 && rd != PC =>
+                {
+                    data_processing(cpu, sys, op, &mut cycles);
+                }
+                _ => {
+                    cpu.prefetch = [next, sys.fetch(cpu, pc)];
+                    cpu.cycles = cycles;
+                    // Specialize mode 3 transfers without PC writeback or refill.
+                    if op & 0x0e00_0090 == 0x90 && op & 0x60 != 0 && rn != PC && rd != PC {
+                        let mut elapsed = 1;
+                        halfword_transfer(cpu, sys, op, &mut elapsed);
+                        cpu.cycles += elapsed;
+                    } else {
+                        execute::<true>(cpu, sys, op, 1);
+                    }
+                    pc = cpu.r[PC];
+                    [op, next] = cpu.prefetch;
+                    cycles = cpu.cycles;
+                    continue;
+                }
             }
-            // Common flag-preserving operations need neither a PC update nor
-            // the general ALU/flags dispatch when their operands exclude PC.
-            0xe08 if op & 0x10 == 0 && rd != PC && rn != PC && rm != PC => {
-                let m = arm_shifted_operand(cpu, op, cpu.cpsr >> 29 & 1).0;
-                cpu.r[rd] = cpu.r[rn].wrapping_add(m);
-            }
-            0xe3c if rd != PC && rn != PC => {
-                cpu.r[rd] = cpu.r[rn] & !super::ops::arm_immediate(op);
-            }
-            // Exclude register shifts, special encodings (BX, PSR) and PC writes.
-            0xe00..=0xe3f
-                if op & 0x0200_0010 != 0x10 && op & 0x0190_0000 != 0x0100_0000 && rd != PC =>
-            {
-                cpu.r[PC] = pc.wrapping_add(4);
-                data_processing(cpu, sys, op, &mut cycles);
-            }
-            _ if op >> 28 != 14 && !cpu.condition((op >> 28) as u8) => {}
-            // Mode 3 transfers, including predicated loads and stores.
-            _ if op & 0x0e00_0090 == 0x90 && op & 0x60 != 0 && rn != PC && rd != PC => {
-                pc = pc.wrapping_add(4);
-                cpu.r[PC] = pc;
-                cpu.prefetch = [next, sys.fetch(cpu, pc)];
-                cpu.cycles = cycles;
-                let mut elapsed = 1;
-                halfword_transfer(cpu, sys, op, &mut elapsed);
-                pc = cpu.r[PC];
-                [op, next] = cpu.prefetch;
-                cycles = cpu.cycles + elapsed;
-                continue;
-            }
-            _ => break,
         }
         cycles += 1;
-        pc = pc.wrapping_add(4);
         op = next;
         next = sys.fetch(cpu, pc);
     }
-    cpu.r[PC] = pc;
     cpu.prefetch = [op, next];
     cpu.cycles = cycles;
 }
@@ -170,7 +178,7 @@ fn repeat_countdown(cpu: &mut Cpu, sys: &System) {
     if sub >> 20 != 0xe25 || rd == PC || rd != (sub >> 16 & 15) as usize {
         return;
     }
-    let step = super::ops::arm_immediate(sub);
+    let step = arm_immediate(sub);
     let (nonseq, seq) = sys.code_waits(cpu);
     // Two sequential advances, then the non-sequential/sequential refill.
     let period = 4 + nonseq + 3 * seq;

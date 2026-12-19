@@ -727,6 +727,71 @@ fn iwram_predicates_and_transfers_match_steps_at_every_deadline() {
 }
 
 #[test]
+fn iwram_mul_to_pc_matches_the_decoders_ignored_write() {
+    // MUL encodes its destination in bits 19:16. The interpreter ignores
+    // r15 there, without charging a multiply stall or refilling the queue.
+    for op in [0xe00f_0190, 0x100f_0190] {
+        let machine = || {
+            let mut gba = rom(&[0; 32]);
+            gba.sys.mem.iwram[..8].copy_from_slice(&words(&[op, 0xe3a0_2042]));
+            gba.cpu.jump(&mut gba.sys, 0x0300_0000);
+            gba.cpu.cpsr &= !FLAG_Z;
+            gba.cpu.r[0] = ENTRY;
+            gba.cpu.r[1] = 1;
+            gba
+        };
+        let (mut fast, mut slow) = (machine(), machine());
+        compare_run(&mut fast, &mut slow, 2);
+        assert_eq!(fast.cpu.r[2], 0x42);
+        assert_eq!(fast.cpu.r[15], 0x0300_000c);
+    }
+}
+
+#[test]
+fn iwram_predicated_alu_and_bank_switches_match_steps_through_rom_return() {
+    let code = words(&[
+        0xe10f_4000, // mrs r4,cpsr
+        0xe321_f092, // msr cpsr_c,#0x92 (IRQ)
+        0xe92d_4011, // push {r0,r4,lr}
+        0xe210_1001, // ands r1,r0,#1
+        0x028f_2004, // addeq r2,pc,#4
+        0x1080_200f, // addne r2,r0,pc
+        0x0382_3401, // orreq r3,r2,#0x01000000
+        0x13c2_3401, // bicne r3,r2,#0x01000000
+        0x03a0_0080, // moveq r0,#0x80
+        0x1a00_0000, // bne pop
+        0xe1a0_5013, // mov r5,r3,lsl r0
+        0xe8bd_4011, // pop {r0,r4,lr}
+        0xe121_f004, // msr cpsr_c,r4 (System)
+        0xe12f_ff1e, // bx lr
+    ]);
+    let machine = || {
+        let mut gba = rom(&words(&[0xeaff_fffe]));
+        gba.sys.mem.iwram[..code.len()].copy_from_slice(&code);
+        gba.cpu.jump(&mut gba.sys, 0x0300_0000);
+        gba.cpu.r[14] = ENTRY;
+        gba
+    };
+    let mut fast = machine();
+    let mut slow = machine();
+    let start = fast.cpu.clone();
+    for input in [0, 1] {
+        for duration in 1..50 {
+            for gba in [&mut fast, &mut slow] {
+                gba.cpu = start.clone();
+                gba.cpu.r[0] = input;
+            }
+            compare_run(&mut fast, &mut slow, duration);
+            assert_eq!(fast.cpu.spsr, slow.cpu.spsr);
+            assert_eq!(fast.cpu.active_region, slow.cpu.active_region);
+            assert_eq!(fast.sys.mem.iwram, slow.sys.mem.iwram);
+        }
+        assert_eq!(fast.cpu.active_region, 8);
+        assert_eq!(fast.cpu.privilege_mode(), MODE_SYSTEM);
+    }
+}
+
+#[test]
 fn firmware_copy_waits_for_contended_vram_before_advancing_again() {
     let machine = || {
         let mut gba = rom(&[]);
@@ -744,6 +809,47 @@ fn firmware_copy_waits_for_contended_vram_before_advancing_again() {
     compare_run(&mut fast, &mut machine(), 64);
     assert_eq!(fast.cpu.r[5], 0x0600_0002);
     assert_eq!(&fast.sys.mem.vram[..4], &[0x55, 0x55, 0, 0]);
+}
+
+#[test]
+fn iwram_stack_matches_incrementing_transfers_with_cartridge_prefetch() {
+    use native_retroflux_gba::gba::Block;
+    for sp in [0x0300_0103, 0x0300_8008, 0x0300_0004] {
+        let (mut stack, mut linear) = (rom(&[0; 32]), rom(&[0; 32]));
+        for gba in [&mut stack, &mut linear] {
+            gba.sys.mem.prefetch = true;
+            for i in 0..15 {
+                gba.cpu.r[i] = 0x1234_0000 + i as u32;
+            }
+        }
+        // The two addressing modes visit the same words in the same order.
+        let list = 0x500f;
+        let base = sp - 24;
+        for (mode, addr, end, other, start) in [
+            (Block::PUSH, sp, base, Block::STM, base),
+            (Block::POP, base, sp, Block::LDM_IB, base - 4),
+        ] {
+            let (mut a, mut b) = (0, 0);
+            if mode.load {
+                stack.cpu.r[..15].fill(0);
+                linear.cpu.r[..15].fill(0);
+            }
+            assert_eq!(
+                stack
+                    .sys
+                    .transfer_block(&mut stack.cpu, addr, list, mode, &mut a),
+                end
+            );
+            linear
+                .sys
+                .transfer_block(&mut linear.cpu, start, list, other, &mut b);
+            assert_eq!(a, b);
+            assert_eq!(stack.sys.last_prefetched_pc, linear.sys.last_prefetched_pc);
+            assert_eq!(stack.sys.mem.iwram, linear.sys.mem.iwram);
+            assert_eq!(stack.sys.mem.ewram, linear.sys.mem.ewram);
+            assert_eq!(stack.cpu.r, linear.cpu.r);
+        }
+    }
 }
 
 #[test]
