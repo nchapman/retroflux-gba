@@ -41,6 +41,9 @@ fiq:
 // service, run it in System mode with the IRQ mask the caller had, and
 // return to the caller's mode and flags.
 // ---------------------------------------------------------------------------
+// Older Clang assemblers need these MOV immediates defined before use.
+.equ SWI_TABLE, 0xD4
+.equ SWI_STALL, 0x348
 .org 0x40
 swi_entry:
     cmp sp, #0
@@ -83,7 +86,6 @@ swi_entry:
     .word 0xE3A02004
 
 // Service table: one handler address per SWI number 0x00-0x2B.
-.equ SWI_TABLE, 0xD4
 .org SWI_TABLE
 swi_table:
     .word swi_return              // 0x00 SoftReset (high level)
@@ -313,7 +315,6 @@ swi_jump_list:
 // Stall loop (0x348): burn r11 cycles, four at a time. The high-level
 // arithmetic services put their budget in r11 through `swi 0xF0` above.
 // ---------------------------------------------------------------------------
-.equ SWI_STALL, 0x348
 .org SWI_STALL
 swi_stall:
     subs r11, r11, #4
