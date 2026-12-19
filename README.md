@@ -5,18 +5,27 @@ A Rust Game Boy Advance emulator tested against a pinned mGBA build on
 and [roadmap](ROADMAP.md) for scope and verification.
 
 `src/gba/mod.rs` owns the machine, `src/lib.rs` adapts it to the
-[Retroflux SDK](https://github.com/nchapman/retroflux/blob/e80aacb6fea08b72042d3a9702f03b9db8f9b959/CORE_SDK.md),
+[Retroflux SDK](https://github.com/nchapman/retroflux/blob/5d6e7f2be989b924834b4b35845e7ab20bca9784/CORE_SDK.md),
 and `libretro/` exports the same implementation. The checks below need no
 game ROMs or reference core.
 
-Install mise and a C compiler/linker (on Linux also install `pkg-config`,
+Install mise, Python 3 and Clang with ARMv4T support (on Linux also install `pkg-config`,
 `libasound2-dev` and `libudev-dev`). Review `mise.toml`, then run:
 
 ```sh
 mise trust
 mise install
 mise run check
+mise run doctor:public
+mise run build:export
 ```
+
+`check` includes a direct SDK vs debug libretro comparison on the original
+keypad probe: video, stereo samples, AV, RAM views and serialized state
+across input changes, restore, host battery edits and reset. `doctor:public`
+validates public plans and pins only. `build:export` builds the locked release
+workspace. Cartridge images must fit the 32 MiB Game Pak window; banked
+extensions are not supported.
 
 Run `mise run lab -- suite list` to see gameplay suites. The first Lab run
 builds the pinned release with Cargo and caches it across projects. No global
@@ -33,7 +42,19 @@ retroflux run --core target/debug/libretroflux_gba_libretro.dylib --headless --f
 Read [PLAN.md](PLAN.md) and [ROADMAP.md](ROADMAP.md) before implementing devices.
 Copy `retroflux.local.example.toml` to `retroflux.local.toml` for private paths.
 Keep binaries, firmware, content, saves, recordings and credentials private.
-Loading a core runs native code; use only trusted libraries.
+Loading a core runs native code; use only trusted libraries. Set the candidate
+to `target/release/libretroflux_gba_libretro.dylib` (`.so` on Linux) and
+unset `RETROFLUX_LAB` for pinned release checks.
+
+- `mise run doctor` checks local acceptance prerequisites without running
+  cores. Build the release export first.
+- `mise run verify` rebuilds and compares all frozen acceptance routes.
+- `mise run verify:full` builds once, then runs doctor, power-on verification,
+  reset and restore transitions, and battery checks in order.
+- `mise run release:check` runs `check`, `doctor:public` and `verify:full`,
+  stopping at the first failed gate. It does not publish anything. Optional
+  TAS diagnostics remain separate (`mise run verify:tas`).
+
 See [gameplay verification](suites/gameplay/README.md) for project commands.
 
 `NOTICE-Retroflux` covers the Retroflux starter material, not your emulator.

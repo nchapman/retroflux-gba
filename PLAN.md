@@ -10,7 +10,7 @@ frames)**. A reference self-match is not candidate parity.
 Keep Retroflux GB's separation of native machine, SDK adapter and libretro
 export. Do not reuse the GB CPU, display schedule or boot state. Implement
 independently from documented hardware behavior and measured output, not by
-translating mGBA. Use [Retroflux's shared components](https://github.com/nchapman/retroflux/blob/e80aacb6fea08b72042d3a9702f03b9db8f9b959/docs/authoring-patterns.md)
+translating mGBA. Use [Retroflux's shared components](https://github.com/nchapman/retroflux/blob/5d6e7f2be989b924834b4b35845e7ab20bca9784/docs/authoring-patterns.md)
 for codecs, inspection and conformance where useful.
 
 ```text
@@ -103,7 +103,7 @@ independent synthetic fixtures; no marker does not imply no backup storage.
 1. Follow [gameplay verification](suites/gameplay/README.md). Confirm both
    builds reproduce their own output. Keep the reviewed reference inputs fixed.
 2. Run `mise run check` and rebuild the configured candidate with
-   `cargo build --release --locked --workspace`. Lab runs the existing binary.
+   `mise run build:export`. Lab runs the existing binary.
 3. Run `mise run lab -- --local retroflux.local.toml suite run --suite gba --case ID`
    once the suite exists. Record the last match and first differing channel,
    frame and values. Use bounded traces of cycle, PC, ARM/Thumb state, bus
@@ -143,7 +143,8 @@ preset and SGB border options don't apply to this GBA-only core.
 
 ## Lifecycle gates
 
-Lab reuses the frozen inputs. After rebuilding and running `doctor`, run
+Lab reuses the frozen inputs. Run `mise run verify:full` for all gates below.
+To run individually, after rebuilding and running `mise run doctor`, run
 both checks in addition to power-on `verify`:
 
 ```sh

@@ -172,6 +172,9 @@ impl Emulator for Core {
                 if bytes.len() < 0xC4 {
                     return Err("GBA headers are 0xC4 bytes".into());
                 }
+                if bytes.len() > gba::bus::CART_MIRROR_SIZE as usize {
+                    return Err("GBA image exceeds the 32 MiB Game Pak window".into());
+                }
                 bytes.to_vec()
             }
         };

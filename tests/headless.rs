@@ -100,3 +100,10 @@ fn audio_counts_follow_the_reference_drain() {
     }
     assert_eq!(counts, REFERENCE_SAMPLE_COUNTS);
 }
+
+#[test]
+fn content_must_fit_the_game_pak_window() {
+    let rom = vec![0; 32 * 1024 * 1024 + 1];
+    assert!(Core::load(Content::Bytes(&rom)).is_err());
+    assert!(Core::load(Content::Bytes(&rom[..rom.len() - 1])).is_ok());
+}

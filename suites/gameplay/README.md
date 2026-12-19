@@ -53,12 +53,18 @@ locks and reports under `.retroflux/`; publish only plans, presets and pins.
 
 ```sh
 mise run lab -- suite list
-mise run lab -- --local retroflux.local.toml doctor
-mise run lab -- --local retroflux.local.toml verify
-mise run lab -- --local retroflux.local.toml suite transitions --suite gba
-mise run lab -- --local retroflux.local.toml suite saves --suite gba
+mise run verify:full
 ```
 
-`doctor` checks artifacts without executing the cores. `verify` tests the
-candidate, not mGBA against itself. Use a fresh release export at the configured
-path. Report unsupported modes or unstable observations as blocked.
+`verify:full` rebuilds the export and runs the following gates in order:
+`doctor` checks acceptance artifacts without executing the cores. `verify`
+tests the candidate, not mGBA against itself. The [transition and save
+checks](../../PLAN.md#lifecycle-gates) then exercise reset, snapshot replay
+and battery persistence. Use the release export at the configured path.
+Report unsupported modes or unstable observations as blocked.
+
+After verifying parity, use
+`mise run bench:suite -- --suite gba --trials 3` to time the candidate export.
+The pinned Lab measures speed only. With a trusted newer Lab selected via
+`RETROFLUX_LAB` that lists both flags in `suite bench --help`, append
+`--paired --verify-first` to require a match before timing both cores.
