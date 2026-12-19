@@ -106,6 +106,9 @@ impl Noise {
 
     fn advance(&mut self, time: i64) {
         let now = time / TICK - self.origin.unwrap_or_default();
+        if !self.timed && self.delay == 0 {
+            self.tick = self.tick.max(now);
+        }
         while self.tick < now {
             self.tick += 1;
             if self.timed && self.tick & 1 != 0 {
@@ -121,6 +124,14 @@ impl Noise {
         let ratio = i64::from(self.polynomial & 7);
         let period = (64 * ratio).max(32) << (self.polynomial >> 4);
         let taps = 3 << (self.width() - 2);
+        // The 7- and 15-bit dividers repeat after 127 and 32767 shifts.
+        // A width change can leave high bits outside the new register.
+        let mask = (1 << self.width()) - 1;
+        let cycle = period * i64::from(mask);
+        if self.shift <= mask && time - self.edge >= cycle + period {
+            // Always leave a final edge to refresh the held sample.
+            self.edge += (time - self.edge - period) / cycle * cycle;
+        }
         while time - self.edge >= period {
             self.edge += period;
             let high = self.shift & 1 != 0;
@@ -132,8 +143,21 @@ impl Noise {
         }
     }
 
+    #[inline(always)]
     pub(super) fn level(&mut self, time: i64) -> i32 {
-        self.advance(time);
+        // With no length or envelope edge pending, silent noise cannot
+        // change its latch. The next register write catches up the divider.
+        if !self.timed
+            && self.delay == 0
+            && self.volume == 0
+            && self.sample == 0
+            && self.shift < 1 << self.width()
+        {
+            return 0;
+        }
+        if self.playing || time / TICK - self.origin.unwrap_or_default() > self.tick {
+            self.advance(time);
+        }
         // The DAC holds the last shifted bit even across a stop or retrigger.
         i32::from(self.sample)
     }
@@ -142,6 +166,47 @@ impl Noise {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn silent_divider_catches_up_before_an_envelope_write() {
+        for polynomial in [0, 8] {
+            let mut fast = Noise::default();
+            let mut stepped = Noise::default();
+            for noise in [&mut fast, &mut stepped] {
+                noise.write(0, 0x79, 8);
+                noise.write(0, 0x7c, polynomial);
+                noise.write(0, 0x7d, 0x80);
+            }
+            // Cross several whole divider sequences, then begin a rising
+            // envelope without retriggering or resetting the divider.
+            let end = 3 * 32767 * 32 + 17;
+            for time in (0..end).step_by(256) {
+                stepped.advance(time);
+                assert_eq!(fast.level(time), 0);
+            }
+            for noise in [&mut fast, &mut stepped] {
+                noise.write(end, 0x79, 9);
+            }
+            assert_eq!(fast.edge, stepped.edge);
+            assert_eq!(fast.shift, stepped.shift);
+            assert_eq!(fast.tick, stepped.tick);
+            for time in (end..end + 16 * TICK).step_by(256) {
+                stepped.advance(time);
+                assert_eq!(fast.level(time), i32::from(stepped.sample));
+            }
+        }
+    }
+
+    #[test]
+    fn silent_timed_noise_still_stops_at_length_expiry() {
+        let mut noise = Noise::default();
+        noise.write(0, 0x78, 63);
+        noise.write(0, 0x79, 8);
+        noise.write(0, 0x7d, 0xc0);
+        assert!(noise.playing);
+        assert_eq!(noise.level(TICK), 0);
+        assert!(!noise.playing);
+    }
 
     #[test]
     fn first_low_bit_depends_on_width_and_divider() {

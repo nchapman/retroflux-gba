@@ -70,7 +70,7 @@ impl RowCache {
         }
         if bg_changed
             || self.snapshot[0x10000..vram] != mem.vram[0x10000..]
-            || self.snapshot[vram..palette] != mem.palette
+            || self.snapshot[vram..vram + 512] != mem.palette[..512]
         {
             self.rows.fill(None);
             self.snapshot.clear();
@@ -78,9 +78,16 @@ impl RowCache {
             self.snapshot.extend_from_slice(&mem.palette);
             self.snapshot.extend_from_slice(&mem.oam);
             self.valid = true;
-        } else if self.snapshot[palette..] != mem.oam {
+        } else if self.snapshot[palette..] != mem.oam
+            || self.snapshot[vram + 512..palette] != mem.palette[512..]
+        {
+            // In 4bpp mode a sprite can reference only its own 16-color bank.
+            let old_banks = self.snapshot[vram + 512..palette].as_chunks::<32>().0;
+            let new_banks = mem.palette[512..].as_chunks::<32>().0;
+            let banks = std::array::from_fn(|i| old_banks[i] != new_banks[i]);
+            self.snapshot[vram + 512..palette].copy_from_slice(&mem.palette[512..]);
             let old = &mut self.snapshot[palette..];
-            let dirty = ObjectRows::changed_lines(old, &mem.oam);
+            let dirty = ObjectRows::changed_lines(old, &mem.oam, banks);
             for (row, changed) in self.rows.iter_mut().zip(dirty) {
                 if changed {
                     *row = None;
@@ -196,6 +203,31 @@ mod tests {
         assert_eq!(draw(&mut sys, 0, 256), color565(9));
         sys.mem.vram[64] = 10;
         assert_eq!(draw(&mut sys, 0, 256), color565(10));
+    }
+
+    #[test]
+    fn vblank_palette_changes_recolor_banked_and_8bpp_sprites() {
+        let mut sys = System::new(Vec::new());
+        let mut video = Video::new();
+        sys.set_reg(0, video.renderer.write_register(0, 0x1000));
+        for obj in sys.mem.oam.as_chunks_mut::<8>().0 {
+            obj[1] = 2;
+        }
+        sys.mem.oam[1] = 0;
+        sys.mem.oam[5] = 0xf0; // 4bpp bank 15
+        sys.mem.oam[9] = 0x20; // 8bpp, ignores bank selector
+        sys.mem.oam[10] = 8;
+        sys.mem.vram[0x10000] = 0xf1;
+        video.vcount = 0;
+        for color in [7, 19, 0] {
+            video.renderer.finish_frame();
+            sys.mem.palette[512 + 2 * 0xf1] = color;
+            video.draw_scanline(&sys);
+            assert_eq!(
+                [video.output[0], video.output[8]],
+                [color565(u16::from(color)); 2]
+            );
+        }
     }
 
     #[test]

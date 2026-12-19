@@ -21,12 +21,13 @@ pub(super) struct Pulse {
 impl Pulse {
     fn advance(&mut self, time: i64) {
         let period = 16 * i64::from(2048 - self.divider);
-        let steps = (time - self.edge).max(0) / period;
+        if time - self.edge < period {
+            return;
+        }
+        let steps = (time - self.edge) / period;
         self.phase = self.phase.wrapping_add(steps as u8) & 7;
         self.edge += steps * period;
-        if steps != 0 {
-            self.latch();
-        }
+        self.latch();
     }
 
     pub(super) fn write_sweep(&mut self, time: i64, value: u8) {
@@ -111,6 +112,7 @@ impl Pulse {
         }
     }
 
+    #[inline(always)]
     pub(super) fn level(&mut self, time: i64) -> i32 {
         // A silent envelope with no pending rise only clocks the phase on
         // register writes. Sweep still updates the divider in the meantime.

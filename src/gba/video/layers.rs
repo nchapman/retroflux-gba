@@ -2,7 +2,7 @@
 mod tiled;
 
 use super::{ENABLED_MAX, Renderer, System, color565, io};
-use crate::gba::WIDTH;
+use crate::gba::{HEIGHT, WIDTH};
 
 const OBJ: u16 = 1 << 4;
 const BACKDROP: u16 = 1 << 5;
@@ -248,17 +248,25 @@ pub(super) struct ObjectRows {
 }
 
 impl ObjectRows {
-    /// If only OAM changed between frames, retain lines untouched by all
-    /// changed objects. Both old and new coverage matter for moving sprites.
-    pub(super) fn changed_lines(old: &[u8], new: &[u8]) -> [bool; super::super::HEIGHT] {
-        let mut dirty = [false; super::super::HEIGHT];
+    /// Retain lines untouched by changes to OAM or the OBJ palette.
+    /// Both old and new coverage matter for moving sprites.
+    pub(super) fn changed_lines(old: &[u8], new: &[u8], banks: [bool; 16]) -> [bool; HEIGHT] {
+        let mut dirty = [false; HEIGHT];
+        let palette_changed = banks.contains(&true);
         for (a, b) in old.as_chunks::<8>().0.iter().zip(new.as_chunks::<8>().0) {
-            if a == b {
-                continue;
-            }
-            if a[6..] != b[6..] {
-                // The fourth halfword can transform an unrelated affine OBJ.
-                return [true; super::super::HEIGHT];
+            // Attribute 3 is a matrix coefficient, not part of this OBJ.
+            // Compare it through the affine objects that actually use it.
+            if a[..6] == b[..6] {
+                let affine = half(a, 0) & 0x100 != 0;
+                let attr1 = half(a, 2);
+                let recolored = if half(a, 0) & 0x2000 != 0 {
+                    palette_changed
+                } else {
+                    banks[usize::from(a[5] >> 4)]
+                };
+                if !recolored && (!affine || matrix(old, attr1) == matrix(new, attr1)) {
+                    continue;
+                }
             }
             for line in object_lines(a).chain(object_lines(b)) {
                 if let Some(row) = dirty.get_mut(line) {
@@ -348,9 +356,20 @@ fn objects(sys: &System, y: usize, row: &mut [Sprite], objects: &mut ObjectRows)
             display,
         };
         let end = right.next_multiple_of(block).min(WIDTH);
-        for x in start..end {
+        if start >= end {
+            continue;
+        }
+        for (offset, dst) in row[start..end].iter_mut().enumerate() {
+            if mode != 2 && dst.order <= order {
+                continue;
+            }
+            let x = start + offset;
             let i = (x as i32 - left) as usize;
-            let i = i.saturating_sub(x % block);
+            let i = if block == 1 {
+                i
+            } else {
+                i.saturating_sub(x % block)
+            };
             let (col, line) = if let Some([pa, pb, pc, pd]) = transform {
                 let u = i as i32 - (width / 2) as i32;
                 let v = line as i32 - (height / 2) as i32;
@@ -369,7 +388,7 @@ fn objects(sys: &System, y: usize, row: &mut [Sprite], objects: &mut ObjectRows)
             let tile = (base + line / 8 * stride + col / 8 * units) & 1023;
             let at = 0x10000 + tile * 32 + line % 8 * 4 * units;
             let index = tile_index(&sys.mem.vram, at, col % 8, wide, usize::from(c >> 12));
-            attr.draw(&mut row[x], index as u8);
+            attr.draw(dst, index as u8);
         }
     }
     translucent
@@ -400,8 +419,20 @@ impl ObjectPixel {
 impl Renderer {
     pub(super) fn compose_line(&mut self, sys: &System, y: usize, mode: u16) {
         let translucent = objects(sys, y, &mut self.sprites, &mut self.object_rows);
-        if mode <= 1 && !self.has_mosaic(sys, mode) {
-            self.compose_tiled(sys, y, mode, translucent);
+        let indexed = match mode {
+            0 | 1 => !self.has_mosaic(sys, mode),
+            // A full-width, unscaled mode 4 row is already a line of palette indices.
+            4 => {
+                self.sx >> 8 == 0
+                    && self.dx == 256
+                    && self.dy == 0
+                    && ((self.sy >> 8) as usize) < HEIGHT
+                    && (sys.reg(0x0c) & 0x40 == 0 || sys.reg(0x4c) & 0xff == 0)
+            }
+            _ => false,
+        };
+        if indexed {
+            self.compose_indexed(sys, y, mode, translucent);
         } else {
             self.compose_pixels(sys, y, mode);
         }
@@ -533,8 +564,51 @@ mod tests {
             }
             r.compose_pixels(&sys, y, mode);
             let expected = r.row.clone();
-            r.compose_tiled(&sys, y, mode, translucent);
+            r.compose_indexed(&sys, y, mode, translucent);
             assert_eq!(r.row, expected, "line {y}");
+        }
+    }
+
+    #[test]
+    fn mode_four_matches_scalar_pixels_on_both_pages_and_at_clipping_edges() {
+        let mut sys = System::new(Vec::new());
+        for (i, byte) in sys.mem.vram.iter_mut().enumerate() {
+            *byte = (i ^ (i >> 9)) as u8;
+        }
+        for (i, byte) in sys.mem.palette.iter_mut().enumerate() {
+            *byte = i as u8;
+        }
+        sys.set_reg(0x40, 0x08e0);
+        sys.set_reg(0x44, 0x00a0);
+        sys.set_reg(0x48, 0x34);
+        sys.set_reg(0x4a, 0x10);
+        sys.set_reg(0x54, 9);
+        sys.set_reg(0x52, 0x0808);
+        sys.mem.oam[1] = 4; // translucent OBJ, tile 512
+        sys.mem.oam[2] = 16;
+        sys.mem.oam[5] = 2;
+        let mut renderer = Renderer::new();
+        renderer.enabled[2] = ENABLED_MAX;
+        for display in [0x1444, 0x3454] {
+            sys.set_reg(0, display);
+            for blend in [0, 0xff, 0x3f7f] {
+                sys.set_reg(0x50, blend);
+                for (sx, sy, dx) in [
+                    (0, 0, 256),
+                    (255, 159, 256),
+                    (-1, 0, 256),
+                    (0, 160, 256),
+                    (0, 12, 128),
+                ] {
+                    renderer.sx = sx;
+                    renderer.sy = sy << 8;
+                    renderer.dx = dx;
+                    renderer.compose_line(&sys, 0, 4);
+                    let actual = renderer.row.clone();
+                    renderer.compose_pixels(&sys, 0, 4);
+                    assert_eq!(actual, renderer.row);
+                }
+            }
         }
     }
 

@@ -140,7 +140,9 @@ impl Wave {
     }
 
     pub(super) fn level(&mut self, time: i64) -> i32 {
-        self.advance(time);
+        if time >= self.next_length || (self.playing && time >= self.next_sample) {
+            self.advance(time);
+        }
         self.held
     }
 }

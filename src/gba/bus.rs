@@ -268,20 +268,28 @@ impl System {
             }
             wait += 16;
             address = address.wrapping_add(64);
-        }
-        for reg in 0..16 {
-            if list >> reg & 1 == 0 {
-                continue;
+        } else if self.linear_block(cpu, address, list, mode.load) {
+            let cost = match region {
+                3 => 1,
+                6 => 2,
+                _ => 1 + i64::from(waits.seq32[region]),
+            };
+            wait += count * cost;
+            address += count as u32 * 4;
+        } else {
+            let mut pending = list;
+            while pending != 0 {
+                let reg = pending.trailing_zeros() as usize;
+                pending &= pending - 1;
+                if mode.load {
+                    cpu.r[reg] = self.read32(cpu, address);
+                } else {
+                    let value = cpu.r[reg] + if reg == PC { 4 } else { 0 };
+                    self.write32(cpu, address, value);
+                }
+                wait = self.element_wait(address, mode.load, wait);
+                address = address.wrapping_add(4);
             }
-            if mode.load {
-                let value = self.read32(cpu, address);
-                cpu.r[reg] = value;
-            } else {
-                let value = cpu.r[reg] + if reg == 15 { 4 } else { 0 };
-                self.write32(cpu, address, value);
-            }
-            wait = self.element_wait(address, mode.load, wait);
-            address = address.wrapping_add(4);
         }
         if mode.load {
             wait += 1;
@@ -297,6 +305,48 @@ impl System {
             address = address.wrapping_sub((count * 4 + 4) as u32);
         }
         address | misalign
+    }
+
+    // A contiguous register range in a single ordinary memory bank needs
+    // just one address decode. Retain the element path for PC stores,
+    // mirror crossings, devices, and display contention.
+    fn linear_block(&mut self, cpu: &mut Cpu, address: u32, list: u16, load: bool) -> bool {
+        let first = list.trailing_zeros() as usize;
+        let count = list.count_ones() as usize;
+        if first + count != 16 - list.leading_zeros() as usize || (!load && list & 0x8000 != 0) {
+            return false;
+        }
+        let region = address >> 24;
+        let (memory, offset) = match region {
+            2 => (&mut self.mem.ewram, address & (EWRAM_SIZE - 1)),
+            3 => (&mut self.mem.iwram, address & (IWRAM_SIZE - 1)),
+            6 if !load && !self.video.should_stall => (&mut self.mem.vram, address & 0x1_ffff),
+            8..=13 if load && (address + 4 * count as u32 - 1) >> 24 == region => {
+                (&mut self.mem.rom, address & (CART_MIRROR_SIZE - 1))
+            }
+            _ => return false,
+        };
+        let offset = offset as usize;
+        let Some(data) = memory.get_mut(offset..offset + 4 * count) else {
+            return false;
+        };
+        let regs = &mut cpu.r[first..first + count];
+        if load {
+            for (reg, word) in regs.iter_mut().zip(data.as_chunks::<4>().0) {
+                *reg = u32::from_le_bytes(*word);
+            }
+        } else if region == 6 {
+            let mut bytes = [0; 64];
+            for (word, reg) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(regs) {
+                *word = reg.to_le_bytes();
+            }
+            self.video.renderer.store(data, 0, &bytes[..data.len()]);
+        } else {
+            for (word, reg) in data.as_chunks_mut::<4>().0.iter_mut().zip(regs) {
+                *word = reg.to_le_bytes();
+            }
+        }
+        true
     }
 
     /// Cycles after one more block element at `address`: every word costs a
@@ -477,6 +527,7 @@ impl System {
     }
 
     /// Read a halfword (rotated when odd-aligned), charging `cycles`.
+    #[inline(always)]
     pub fn load16(&mut self, cpu: &Cpu, address: u32, cycles: &mut i64) -> u32 {
         let (value, wait) = self.access16(cpu, address);
         self.finish_load(cpu, address, wait, cycles);
@@ -606,8 +657,24 @@ impl System {
         }
     }
 
-    /// 16-bit read returning the region's wait alongside the value.
+    /// Inline the two work RAM paths in the halfword transfer decoder.
+    #[inline(always)]
     fn access16(&mut self, cpu: &Cpu, address: u32) -> (u32, i64) {
+        match address >> 24 {
+            2 => (
+                u32::from(read_u16(&self.mem.ewram, address & (EWRAM_SIZE - 2))),
+                i64::from(self.mem.wait.nonseq16[2]),
+            ),
+            3 => (
+                u32::from(read_u16(&self.mem.iwram, address & (IWRAM_SIZE - 2))),
+                0,
+            ),
+            _ => self.access16_other(cpu, address),
+        }
+    }
+
+    #[inline(never)]
+    fn access16_other(&mut self, cpu: &Cpu, address: u32) -> (u32, i64) {
         let wait = self.mem.wait;
         match address >> 24 {
             0 if address < BIOS_SIZE => {
@@ -618,14 +685,6 @@ impl System {
                 };
                 (u32::from(value), 0)
             }
-            2 => (
-                u32::from(read_u16(&self.mem.ewram, address & (EWRAM_SIZE - 2))),
-                i64::from(wait.nonseq16[2]),
-            ),
-            3 => (
-                u32::from(read_u16(&self.mem.iwram, address & (IWRAM_SIZE - 2))),
-                0,
-            ),
             4 => (u32::from(io::read(self, cpu, address & !1)), 0),
             5 => (
                 u32::from(read_u16(&self.mem.palette, address & (PALETTE_SIZE - 2))),

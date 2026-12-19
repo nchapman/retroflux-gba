@@ -139,6 +139,10 @@ impl Audio {
             self.wave.level(self.next_dac),
             self.noise.level(self.next_dac),
         ];
+        // Muted channels still clock their dividers and length counters.
+        if levels == [0; 4] || self.routing >> 8 == 0 {
+            return [0; 2];
+        }
         [4, 0].map(|side| {
             let gain = i32::from((self.routing >> side) & 7) + 1;
             let mask = self.routing >> (8 + side);
@@ -167,6 +171,9 @@ impl Audio {
     }
 
     fn advance(&mut self, time: i64, bias: u16, control: u16) {
+        if self.next_dac >= time {
+            return;
+        }
         let period = 512 >> (bias >> 14);
         let (left, right) = self.fifo.levels(control);
         while self.next_dac < time {
@@ -241,6 +248,19 @@ impl Audio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unrouted_noise_clocks_length_at_the_dac() {
+        let mut audio = Audio::default();
+        audio.write_psg(0, 0x78, 63);
+        audio.write_psg(0, 0x79, 0x58);
+        audio.write_psg(0, 0x7d, 0xc0);
+        audio.sample(SEQUENCER_INTERVAL, 512, 0);
+        assert_eq!(audio.channel_status(), 8);
+        assert_eq!(audio.previous, [0, 0]);
+        audio.sample(SEQUENCER_INTERVAL + SAMPLE_INTERVAL, 512, 0);
+        assert_eq!(audio.channel_status(), 0);
+    }
 
     #[test]
     fn draining_during_a_partial_block_preserves_the_filter_tail() {

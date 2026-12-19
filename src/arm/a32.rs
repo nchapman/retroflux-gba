@@ -58,6 +58,12 @@ pub(super) fn run_step<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System) {
         0 if opcode & 0x10 == 0 || opcode & 0x80 == 0 => {
             data_processing(cpu, sys, opcode, &mut cycles)
         }
+        0 if FOLD && plain_mul(opcode) && cpu.active_region == 3 => {
+            multiply(cpu, sys, opcode, &mut cycles);
+            cpu.cycles += cycles;
+            run_registers(cpu, sys);
+            return;
+        }
         0 if is_multiply(opcode) => multiply_group(cpu, sys, opcode, &mut cycles),
         0 if opcode & 0x60 == 0 => cpu.raise_undefined(sys),
         0 => halfword_transfer(cpu, sys, opcode, &mut cycles),
@@ -78,6 +84,47 @@ pub(super) fn run_step<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System) {
         _ => {}
     }
     cpu.cycles += cycles;
+}
+
+// MUL only (no accumulate, long result or flag update).
+fn plain_mul(op: u32) -> bool {
+    op & 0x0ff0_00f0 == 0x90
+}
+
+/// Stay in the zero-wait IWRAM path for bursts of unconditional, non-S
+/// arithmetic. Leave PC destinations and register shifts to the full decoder.
+#[inline(never)]
+fn run_registers(cpu: &mut Cpu, sys: &mut System) {
+    let carry = cpu.cpsr >> 29 & 1;
+    while cpu.cycles < cpu.next_event && cpu.active_region == 3 && !cpu.thumb() {
+        let op = opcode(cpu);
+        // AL, data-processing class, S clear. Exclude test/status
+        // operations below: those encodings also contain BX and MSR.
+        if op & 0xfc10_0000 != 0xe000_0000 {
+            break;
+        }
+        let rd = (op >> 12 & 15) as usize;
+        let rn = (op >> 16 & 15) as usize;
+        let kind = op >> 21 & 15;
+        if op & 0x0200_0010 == 0x10 {
+            if !plain_mul(op) || rn == PC {
+                break;
+            }
+            advance_pipeline(cpu, sys);
+            // MUL encodes its destination in the ALU Rn field.
+            let rs = cpu.r[(op >> 8 & 15) as usize];
+            cpu.cycles += multiply_wait(rs, true);
+            cpu.r[rn] = rs.wrapping_mul(cpu.r[(op & 15) as usize]);
+        } else {
+            if rd == PC || matches!(kind, 8..=11) {
+                break;
+            }
+            advance_pipeline(cpu, sys);
+            let operand = arm_shifted_operand(cpu, op, carry).0;
+            cpu.r[rd] = alu(kind, cpu.r[rn], operand, carry).0;
+        }
+        cpu.cycles += 1;
+    }
 }
 
 /// Fold complete iterations of `subs Rn,Rn,#step; bhi/bne .-4` after
@@ -304,16 +351,8 @@ const THUMB_NOP: u32 = 0x46C0;
 
 /// 1..=4 internal cycles depending on the multiplier operand's leading bits.
 pub fn multiply_wait(rs: u32, signed: bool) -> i64 {
-    let zero_or_ones = |mask: u32| rs & mask == 0 || (signed && rs & mask == mask);
-    if zero_or_ones(0xFFFF_FF00) {
-        1
-    } else if zero_or_ones(0xFFFF_0000) {
-        2
-    } else if zero_or_ones(0xFF00_0000) {
-        3
-    } else {
-        4
-    }
+    let significant = if signed && (rs as i32) < 0 { !rs } else { rs };
+    i64::from(4 - (significant.leading_zeros() / 8).min(3))
 }
 
 fn multiply(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
@@ -521,6 +560,7 @@ fn swap(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
     *cycles += region_adjust(sys, cpu);
 }
 
+#[inline(always)]
 fn branch(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
     if opcode & 0x0100_0000 != 0 {
         cpu.r[LR] = cpu.r[PC].wrapping_sub(4);

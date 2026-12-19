@@ -602,3 +602,98 @@ fn thumb_poll_with_subroutine_matches_steps_across_stack_and_flag_changes() {
     assert_eq!(fast.cpu.r[1], 1);
     assert_eq!(fast.cpu.r[3], 1);
 }
+
+#[test]
+fn thumb_wait_through_branch_trampoline_matches_each_deadline() {
+    // b test; nop; test: ldr r1,=flag; ldrh r0,[r1]; cmp r0,#0;
+    // bne done; b start; done: b .
+    let code = [
+        0xe000, 0x46c0, 0x4902, 0x8808, 0x2800, 0xd100, 0xe7f8, 0xe7fe, 0x0100, 0x0300,
+    ];
+    let machine = || {
+        let mut gba = thumb_rom(&[], &code);
+        step(&mut gba, 3);
+        gba.sys.mem.prefetch = true;
+        gba
+    };
+    let mut fast = machine();
+    let mut slow = machine();
+    for duration in 1..300 {
+        for gba in [&mut fast, &mut slow] {
+            gba.sys.mem.iwram[0x100] = u8::from(duration == 299);
+        }
+        compare_run(&mut fast, &mut slow, duration);
+    }
+    assert_eq!(fast.cpu.r[0], 1);
+}
+
+#[test]
+fn iwram_arithmetic_matches_steps_at_multiply_and_pipeline_boundaries() {
+    // MUL, ADD with barrel shift, MUL, BIC, ADC with RRX, read PC,
+    // flag-setting SUB, predicated ADD and branch back.
+    let code = words(&[
+        0xe002_0190,
+        0xe083_3442,
+        0xe004_0392,
+        0xe3c4_48ff,
+        0xe0a5_5064,
+        0xe08f_6005,
+        0xe251_1001,
+        0x1080_0001,
+        0xeaff_fff6,
+    ]);
+    let machine = || {
+        let mut gba = rom(&[]);
+        gba.sys.mem.iwram[..code.len()].copy_from_slice(&code);
+        gba.cpu.jump(&mut gba.sys, 0x0300_0000);
+        gba.cpu.r[0] = 0xfeed_1234;
+        gba.cpu.r[1] = 0x101;
+        gba
+    };
+    let mut fast = machine();
+    let mut slow = machine();
+    for duration in 1..160 {
+        for gba in [&mut fast, &mut slow] {
+            // Alter backing RAM between events without replacing queued opcodes.
+            gba.sys.mem.iwram[4] ^= 1;
+        }
+        compare_run(&mut fast, &mut slow, duration);
+    }
+}
+
+#[test]
+fn contiguous_blocks_match_sparse_transfers_across_mirrors() {
+    use native_retroflux_gba::gba::Block;
+    for address in [
+        0x0200_0001,
+        0x0300_0010,
+        0x0300_7ff4,
+        0x0600_1000,
+        0x0601_7ff8,
+        ENTRY,
+    ] {
+        let mut dense = rom(&[0x55; 32]);
+        let mut sparse = rom(&[0x55; 32]);
+        for mode in [Block::STM, Block::LDM] {
+            let transfer = |gba: &mut Gba, list, first, stride| {
+                for i in 0..8 {
+                    gba.cpu.r[first + stride * i] =
+                        if mode.load { 0 } else { 0xabcd_0123 + i as u32 };
+                }
+                let mut cycles = 0;
+                let end = gba
+                    .sys
+                    .transfer_block(&mut gba.cpu, address, list, mode, &mut cycles);
+                let regs: [u32; 8] = std::array::from_fn(|i| gba.cpu.r[first + stride * i]);
+                (end, cycles, regs)
+            };
+            assert_eq!(
+                transfer(&mut dense, 0x07f8, 3, 1),
+                transfer(&mut sparse, 0x5555, 0, 2)
+            );
+            assert_eq!(dense.sys.mem.ewram, sparse.sys.mem.ewram);
+            assert_eq!(dense.sys.mem.iwram, sparse.sys.mem.iwram);
+            assert_eq!(dense.sys.mem.vram, sparse.sys.mem.vram);
+        }
+    }
+}

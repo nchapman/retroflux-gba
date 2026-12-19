@@ -79,6 +79,13 @@ pub(super) fn run_step<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System) {
             0xE => {
                 let offset = branch_offset(opcode & 0x7FF) as u32;
                 cycles += cpu.write_pc(sys, cpu.r[PC].wrapping_add(offset));
+                // A backward jump may land on a literal load or a branch
+                // trampoline leading to the wait condition.
+                if FOLD && opcode & 0x400 != 0 && matches!(cpu.prefetch[0] >> 11, 9 | 28) {
+                    cpu.cycles += cycles;
+                    repeat_stable_wait(cpu, sys);
+                    return;
+                }
             }
             // Unreachable: the opcode is masked to 16 bits.
             _ => {}
@@ -561,7 +568,7 @@ fn repeat_stable_wait(cpu: &mut Cpu, sys: &mut System) {
     for _ in 0..16 {
         let op = opcode(cpu);
         match op {
-            0..=0x43ff | 0xd000..=0xddff => {}
+            0..=0x43ff | 0xd000..=0xddff | 0xe000..=0xe7ff => {}
             0x4600..=0x46ff if op & 0x87 != 0x87 => {} // MOV, not to PC
             0xf000..=0xffff => {}                      // BL prefix/suffix
             0x4700..=0x47ff if cpu.r[(op >> 3 & 15) as usize] & 1 != 0 => {} // Thumb BX

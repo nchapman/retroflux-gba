@@ -1,5 +1,5 @@
-//! Tile-at-a-time background drawing for lines without mosaic. Keep the
-//! two frontmost palette indices, then resolve OBJ, blending and color once.
+//! Indexed background drawing for tile layers and unscaled mode 4 rows.
+//! Keep the two frontmost palette indices, then resolve blending and color once.
 use super::{
     BACKDROP, ENABLED_MAX, OBJ, Pixel, Renderer, System, WIDTH, affine_index, color565, contains,
     effect, half, io,
@@ -38,7 +38,7 @@ impl Layers {
     }
 }
 
-fn pixel(palette: &[u8], value: u16) -> Pixel {
+fn pixel(palette: &[u8; 1024], value: u16) -> Pixel {
     let order = value >> 10;
     // Each priority band has one OBJ slot followed by BG0..BG3.
     const LAYERS: [u16; 8] = [OBJ, 1, 2, 4, 8, 0, 0, 0];
@@ -127,7 +127,7 @@ impl Renderer {
         }
     }
 
-    pub(super) fn compose_tiled(&mut self, sys: &System, y: usize, mode: u16, translucent: bool) {
+    pub(super) fn compose_indexed(&mut self, sys: &System, y: usize, mode: u16, translucent: bool) {
         let blend = sys.reg(0x50);
         // A translucent OBJ can force alpha even outside a blend window,
         // but only if a second target exists. Otherwise ignore lower layers.
@@ -156,12 +156,25 @@ impl Renderer {
             };
         }
         let mut indices = [0; WIDTH];
-        for bg in 0..4 - usize::from(mode) {
+        let backgrounds = match mode {
+            0 => 0..4,
+            1 => 0..3,
+            _ => 2..3,
+        };
+        for bg in backgrounds {
             if self.enabled[bg] != ENABLED_MAX {
                 continue;
             }
             let ctrl = sys.reg(8 + bg as u32 * 2);
-            if mode == 1 && bg == 2 {
+            if mode == 4 {
+                let page = if sys.reg(io::DISPCNT) & 16 != 0 {
+                    0xa000
+                } else {
+                    0
+                };
+                let at = page + (self.sy >> 8) as usize * WIDTH;
+                indices.copy_from_slice(&sys.mem.vram[at..at + WIDTH]);
+            } else if mode == 1 && bg == 2 {
                 for (x, index) in indices.iter_mut().enumerate() {
                     let sx = self.sx + self.dx * x as i32;
                     let sy = self.sy + self.dy * x as i32;
@@ -177,10 +190,16 @@ impl Renderer {
             }
             layers.add(bg, ctrl, &indices, alpha);
         }
-        let palette = &sys.mem.palette;
+        let palette = &sys.mem.palette.as_chunks::<1024>().0[0];
         if !alpha && (!fade || blend & 31 == 0) {
             let backdrop = pixel(palette, BACK);
             let faded = effect(sys, backdrop, backdrop, 32);
+            if faded == backdrop.color {
+                for (out, top) in self.row.iter_mut().zip(layers.top) {
+                    *out = color565(half(palette, usize::from(top & INDEX) * 2));
+                }
+                return;
+            }
             for (x, out) in self.row.iter_mut().enumerate() {
                 let top = layers.top[x];
                 let color = half(palette, usize::from(top & INDEX) * 2);
