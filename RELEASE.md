@@ -7,12 +7,12 @@ is v3, independent of the product version and libretro API v1.
 
 ## Check the actual export
 
-Use an absolute path to a trusted development Lab with `conformance` and
-`core-info`. The current public Lab pin predates those commands. They execute
-native code in process. Run from the project root:
+On macOS and Linux the launcher installs the pinned Lab on first use.
+On Windows set `RETROFLUX_LAB` to the absolute path of the corresponding
+trusted executable. These commands execute native code in process.
+Run from the project root:
 
 ```sh
-export RETROFLUX_LAB=/absolute/path/to/retroflux-lab
 mise run conformance
 # Or inspect a specific trusted host-native release artifact:
 python3 -B tools/conformance.py --core /absolute/path/to/retroflux_gba_libretro.dylib
@@ -43,8 +43,18 @@ sound quality, reference accuracy or all hardware modes. On success review
   corresponding source with pinned dependencies and build instructions.
   Require explicit approval before tagging or publishing.
 
-GPL-2.0-only is the intended license, **not a current grant**. Resolve the
-upstream license chain of the adapted audio filter and coefficient table
-([notice](NOTICE-blip_buf)), review the original firmware substitute and
-document independent implementation relative to mGBA before licensing.
-Do not include a BIOS or reference binary.
+## Source publication hold
+
+GPL-2.0-only is the intended license, **not a current grant**. Keep the source
+and its history private until the audio filter attribution is resolved.
+[blip_buf 0.2.1](https://crates.io/crates/blip_buf/0.2.1) declares MIT
+([notice](NOTICE-blip_buf)), but the earlier C implementation of Blip Buffer
+by Shay Green (2003–2009) shipped in
+[blip_buf-sys 0.1.4](https://crates.io/crates/blip_buf-sys/0.1.4) uses
+LGPL-2.1-or-later. Review the filter and coefficient table in
+`src/gba/audio/filter.rs`, including their history, for upstream notice and
+licensing obligations before distributing them. Do not assume the Rust
+crate's metadata settles the origin of that material.
+
+Review the original firmware substitute and document independent implementation
+relative to mGBA before licensing. Do not include a BIOS or reference binary.

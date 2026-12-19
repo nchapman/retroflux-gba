@@ -96,6 +96,17 @@ fn audio_digest(name: &str) -> String {
 }
 
 #[test]
+fn snapshots_reject_bad_magic_and_keep_newer_battery_data() {
+    use retroflux_test_host::conformance::{Checks, Frame};
+
+    let rom = build_probe("conformance");
+    let frames = [Frame::default(); 20];
+    let checks = Checks::<Core>::new(Content::Bytes(&rom), &frames).with_state();
+    checks.rejects_corruption(5, |bytes| bytes[0] ^= 1).unwrap();
+    checks.restore_with_newer_persistence(5, 15).unwrap();
+}
+
+#[test]
 fn conformance_probe_animates_plays_audio_and_updates_sram() {
     let rom = build_probe("conformance");
     let mut host = TestHost::<Core>::load(Content::Bytes(&rom)).unwrap();

@@ -5,7 +5,7 @@ A Rust Game Boy Advance emulator tested against a pinned mGBA build on
 and [roadmap](ROADMAP.md) for scope and verification.
 
 `src/gba/mod.rs` owns the machine, `src/lib.rs` adapts it to the
-[Retroflux SDK](https://github.com/nchapman/retroflux/blob/5d6e7f2be989b924834b4b35845e7ab20bca9784/CORE_SDK.md),
+[Retroflux SDK](https://github.com/nchapman/retroflux/blob/e8c98aa305e39868ea3544d657259e9fe623817a/CORE_SDK.md),
 and `libretro/` exports the same implementation. The checks below need no
 game ROMs or reference core.
 
@@ -61,7 +61,5 @@ See [gameplay verification](suites/gameplay/README.md) for project commands.
 See [v0.1 release preparation](RELEASE.md) for the original test cartridge,
 export checks, RetroArch metadata and remaining distribution gates.
 
-`NOTICE-Retroflux` covers the Retroflux starter material, not your emulator.
-Choose and document a license for your work separately. Review dependencies,
-reference provenance and redistribution rights before copying or publishing
-anything. Both packages start with publishing disabled.
+No emulator license has been granted yet. See the [source publication hold](RELEASE.md#source-publication-hold)
+for the audio filter review. `NOTICE-Retroflux` covers only the starter material.
