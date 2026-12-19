@@ -38,6 +38,18 @@ const PRINT_PUT: u32 = PRINT_CONTROL + 6;
 const PRINT_PROTECT: u32 = 0x01fe_2ffe;
 const PRINT_UNLOCK: u16 = 0x20;
 
+// Observe the bus lanes, not the I/O decoder's mirrors, merged byte writes
+// or internal register traffic. Reads reach here before CPU rotation.
+#[cfg(feature = "registers")]
+fn observe_io<const N: usize>(address: u32, bytes: [u8; N], observe: fn(u32, u8)) {
+    if (0x0400_0000..0x0400_0000 + io::SIZE_IO).contains(&address) {
+        let base = address & !(N as u32 - 1);
+        for (lane, byte) in bytes.into_iter().enumerate() {
+            observe(base + lane as u32, byte);
+        }
+    }
+}
+
 /// Direction of a block transfer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Block {
@@ -658,7 +670,12 @@ impl System {
                 };
                 (value, 0)
             }
-            4 => (io::read32(self, cpu, address), 0),
+            4 => {
+                let value = io::read32(self, cpu, address);
+                #[cfg(feature = "registers")]
+                observe_io(address, value.to_le_bytes(), crate::registers::read);
+                (value, 0)
+            }
             5 => (
                 read_u32(&self.mem.palette, address & (PALETTE_SIZE - 4)),
                 i64::from(wait.nonseq32[5]),
@@ -764,7 +781,12 @@ impl System {
                 };
                 (u32::from(value), 0)
             }
-            4 => (u32::from(io::read(self, cpu, address & !1)), 0),
+            4 => {
+                let value = io::read(self, cpu, address & !1);
+                #[cfg(feature = "registers")]
+                observe_io(address, value.to_le_bytes(), crate::registers::read);
+                (u32::from(value), 0)
+            }
             5 => (
                 u32::from(read_u16(&self.mem.palette, address & (PALETTE_SIZE - 2))),
                 0,
@@ -859,10 +881,12 @@ impl System {
                 };
                 (value, 0)
             }
-            4 => (
-                u32::from(io::read(self, cpu, address & 0xFFFE) >> ((address & 1) * 8) & 0xFF),
-                0,
-            ),
+            4 => {
+                let value = (io::read(self, cpu, address & 0xFFFE) >> ((address & 1) * 8)) as u8;
+                #[cfg(feature = "registers")]
+                observe_io(address, value.to_le_bytes(), crate::registers::read);
+                (u32::from(value), 0)
+            }
             5 => (
                 u32::from(self.mem.palette[(address & (PALETTE_SIZE - 1)) as usize]),
                 0,
@@ -949,6 +973,8 @@ impl System {
                 0
             }
             4 => {
+                #[cfg(feature = "registers")]
+                observe_io(address, value.to_le_bytes(), crate::registers::write);
                 io::write32(self, cpu, address, value);
                 0
             }
@@ -1054,6 +1080,8 @@ impl System {
                 0
             }
             4 => {
+                #[cfg(feature = "registers")]
+                observe_io(address, value.to_le_bytes(), crate::registers::write);
                 io::write(self, cpu, address & !1, value);
                 0
             }
@@ -1110,6 +1138,8 @@ impl System {
                 0
             }
             4 => {
+                #[cfg(feature = "registers")]
+                observe_io(address, value.to_le_bytes(), crate::registers::write);
                 io::write8(self, cpu, address - 0x0400_0000, value);
                 0
             }
@@ -1143,6 +1173,104 @@ impl System {
                 i64::from(self.mem.wait.nonseq16[address as usize >> 24])
             }
             _ => 0,
+        }
+    }
+}
+
+#[cfg(all(test, feature = "registers"))]
+mod register_tests {
+    use super::*;
+    use crate::gba::Gba;
+    use crate::registers::capture;
+
+    const IO: u32 = 0x0400_0000;
+
+    #[test]
+    fn byte_access_omits_the_other_lane_and_internal_merge() {
+        let mut sys = System::new(vec![]);
+        let mut cpu = Cpu::new();
+        let high = IO + io::SOUNDCNT_HI + 1;
+        sys.set_reg(io::SOUNDCNT_HI, 5);
+        let (_, rows) = capture(|| {
+            sys.store8(&mut cpu, high, 0xAB, &mut 0);
+            assert_eq!(sys.load8(&cpu, high, &mut 0), 0x23);
+        });
+        assert_eq!(rows.len(), 1);
+        let row = &rows[&high];
+        assert_eq!(row.writes.count, 1);
+        assert_eq!(row.writes.seen_one, 0xAB);
+        assert_eq!(row.reads.count, 1);
+        assert_eq!(row.reads.seen_one, 0x23);
+    }
+
+    #[test]
+    fn wide_access_observes_aligned_lanes_before_rotation_and_write_masks() {
+        let mut sys = System::new(vec![]);
+        let mut cpu = Cpu::new();
+        let base = IO + io::IE;
+        sys.set_reg(io::IF, 0xFFFF);
+        let (_, rows) = capture(|| {
+            sys.store32(&mut cpu, base + 3, 0xABCD_1234, &mut 0);
+            assert_eq!(sys.load32(&cpu, base + 1, &mut 0), 0x3454_3212);
+            sys.store16(&mut cpu, base + 1, 0x5678, &mut 0);
+            assert_eq!(sys.load16(&cpu, base + 1, &mut 0), 0x7800_0056);
+        });
+        assert_eq!(rows.len(), 4);
+        for (offset, count, written, read) in [
+            (0, 2, 0x34 | 0x78, 0x34 | 0x78),
+            (1, 2, 0x12 | 0x56, 0x12 | 0x56),
+            (2, 1, 0xCD, 0x32),
+            (3, 1, 0xAB, 0x54),
+        ] {
+            let row = &rows[&(base + offset)];
+            assert_eq!(row.writes.count, count);
+            assert_eq!(row.writes.seen_one, written);
+            assert_eq!(row.reads.count, count);
+            assert_eq!(row.reads.seen_one, read);
+        }
+    }
+
+    #[test]
+    fn only_data_accesses_inside_the_physical_window_count() {
+        let mut sys = System::new(vec![]);
+        let mut cpu = Cpu::new();
+        let end = IO + io::SIZE_IO;
+        let (_, rows) = capture(|| {
+            sys.set_active_region(&mut cpu, IO);
+            sys.fetch(&cpu, IO);
+            sys.set_reg(io::DISPSTAT, 8);
+            assert_eq!(io::read(&mut sys, &cpu, io::DISPSTAT), 8);
+            sys.read32(&cpu, end);
+            sys.write16(&mut cpu, end, 0);
+            sys.write8(&mut cpu, end - 1, 0xA5);
+        });
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[&(end - 1)].writes.seen_zero, 0x5A);
+    }
+
+    #[test]
+    fn dma_reports_source_and_fifo_lanes_but_not_control_updates() {
+        let mut gba = Gba::new(vec![0; 512]);
+        gba.cpu.cycles = 0;
+        let src = IO + io::KEYINPUT;
+        let dest = IO + io::FIFO_A_LO;
+        let dma = IO + io::DMA0SAD_LO;
+        gba.sys.write32(&mut gba.cpu, dma, src);
+        gba.sys.write32(&mut gba.cpu, dma + 4, dest);
+        gba.sys.write32(&mut gba.cpu, dma + 8, 0x8400_0001);
+        let (_, rows) = capture(|| {
+            gba.sys.timeline.advance(3);
+            gba.fire_due();
+            gba.sys.timeline.advance(4);
+            gba.fire_due();
+        });
+        assert_eq!(gba.sys.dma.active, None);
+        assert_eq!(rows.len(), 8);
+        for (offset, byte) in [0xFF, 3, 0, 0].into_iter().enumerate() {
+            let read = &rows[&(src + offset as u32)].reads;
+            let write = &rows[&(dest + offset as u32)].writes;
+            assert_eq!((read.count, read.seen_one), (1, byte));
+            assert_eq!((write.count, write.seen_one), (1, byte));
         }
     }
 }

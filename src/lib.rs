@@ -5,6 +5,8 @@ pub mod arm;
 pub mod gba;
 mod memory;
 mod options;
+#[cfg(feature = "registers")]
+pub mod registers;
 mod state;
 pub mod timeline;
 
