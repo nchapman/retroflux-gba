@@ -96,6 +96,21 @@ fn audio_digest(name: &str) -> String {
 }
 
 #[test]
+fn spinning_wait_exposes_the_interrupted_pc_on_frame_four() {
+    // The original TEST cartridge doesn't trigger the reference's known
+    // wait policy. Compare the spinning control, not a game-specific fix.
+    let rom = build_probe("idlewait");
+    let mut host = TestHost::<Core>::load_with_options(
+        Content::Bytes(&rom),
+        &[("mgba_idle_optimization", "Don't Remove")],
+    )
+    .unwrap();
+    host.run_frames(4).unwrap();
+    let pixel = &host.video.last_frame().unwrap().data[..2];
+    assert_eq!(pixel, 0xd500u16.to_ne_bytes()); // RGB565 expanded to #d6a200
+}
+
+#[test]
 fn zero_period_sweep_keeps_the_trigger_frequency() {
     assert_eq!(
         audio_digest("sweepzero"),

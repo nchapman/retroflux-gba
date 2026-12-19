@@ -175,8 +175,49 @@ spinning):
   the last FIFO slot. The [original deadline probe](src/gba/deadlines.rs)
   isolates that one-cycle effect against single stepping.
 
-The missing evidence is a title-independent discriminator for sleep entry.
-Keep the policy and valid waits intact; don't compensate in the mixer.
+**Black-box discriminator (b3ad37f).** Changing only the four game-code
+bytes of an original cartridge changes the pinned reference's response to
+an otherwise identical wait. The probe never reads those bytes. It has
+one wait, no earlier loops, no DMA or timers and only VBlank IRQs. The
+handler displays the saved IRQ return address at pixel (0,0), then releases
+the wait. This exposes *where* the CPU was interrupted, without audio.
+
+Across 60 probes, exactly one of the default and spinning candidate builds
+above matched each reference run for ten frames (video, audio and AV). The
+other first differed at that pixel on frame 4:
+
+- At ROM offset `0x290` the reference pixel was `#a5a200` (default) with
+  the Metal Slug Advance header code, `#d6a200` (spinning) with the other
+  four codes. At `0x72a` it was `#73cb08` (default) with the Super Mario
+  Advance 4 code, `#a5cb08` (spinning) otherwise.
+- At both F-Zero wait offsets all five codes matched spinning. Moving any
+  of the four waits by one Thumb instruction in either direction also
+  matched spinning for every code.
+
+Thus neither execution history nor loop location and shape alone can
+reproduce `Remove Known` for these inputs. This measures output, not the
+reference's internal mechanism. Keep valid waits intact; don't add a
+cartridge/address whitelist or compensate in the mixer.
+
+<details>
+<summary>Reproduce the header-only comparison</summary>
+
+Build the [original wait probe](tests/probes/idlewait.s) with
+`python3 tools/mkrom.py tests/probes/idlewait.s target/wait.gba`.
+For each wait offset (`0x290`, `0x72a`, `0xc26`, `0xc2a`, and each ±2),
+set `.org` to that offset minus the `0xc0` header. Use the generated
+`TEST` code and separately substitute just bytes `0xac..0xaf` inclusive
+from each of the four frozen cartridges into the **probe**, leaving the
+checksum byte unchanged. Run the Lab `diff` above without `--replay-input`,
+using `--frames 10` and the probe as content. Do not alter the originals.
+
+The generated `TEST` cartridge at offset `0x290` exposes the unresolved
+difference directly. For the spinning control add only
+`--candidate-option "mgba_idle_optimization=Don't Remove"`; keep both
+preset reference options unchanged. The public native test checks this
+control's frame-four pixel, not a default-policy parity claim.
+
+</details>
 
 `Detect and Remove`, external BIOS boot/skip, Game Boy Player
 forcing and the solar sensor are not supported. GB model, palette, palette
