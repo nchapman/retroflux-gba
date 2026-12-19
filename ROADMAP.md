@@ -14,8 +14,18 @@ continues through the last recorded frame (1,920), not just the milestone.
 - Check native and libretro output with the same original probes. Run the
   [performance comparison](docs/PERFORMANCE.md) only after verifying parity.
 
-## Next coverage
+## Next steps when accuracy work resumes
 
-Investigate idle-loop timing outside the frozen set. Add focused tests for
-new behaviors before expanding the suite again. Keep the reference settings
-and reviewed inputs fixed; do not infer general compatibility from 50 routes.
+**Paused with 50/50 acceptance routes matching.** The [register report](docs/quality.md#inspect-register-accesses-during-frozen-gameplay)
+shows that all 50 routes read KEYINPUT, but only one wrote the low byte of
+KEYCNT (`0x04000132`) and none read it. Start with an original keypad
+interrupt probe. Check both AND and OR key selection and observe the IRQ
+flag, not just register writes.
+
+Treat the [F-Zero audio differences](PLAN.md#gba-options-outside-acceptance)
+as a separate compatibility decision. The [IRQ probe](tests/probes/idlewait.s)
+showed that the pinned reference responds differently to identical waits
+depending on cartridge header and wait location. Spinning fixes all five
+non-acceptance recordings but breaks Metal Slug Advance and Super Mario
+Advance 4. Keep defaults, pins and frozen inputs unchanged. Don't add a
+title whitelist or compensate in the mixer.
