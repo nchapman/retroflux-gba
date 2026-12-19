@@ -58,6 +58,9 @@ unset `RETROFLUX_LAB` for pinned release checks.
 
 See [gameplay verification](suites/gameplay/README.md) for project commands.
 
+See [v0.1 release preparation](RELEASE.md) for the original test cartridge,
+export checks, RetroArch metadata and remaining distribution gates.
+
 `NOTICE-Retroflux` covers the Retroflux starter material, not your emulator.
 Choose and document a license for your work separately. Review dependencies,
 reference provenance and redistribution rights before copying or publishing

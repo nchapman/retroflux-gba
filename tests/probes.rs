@@ -96,6 +96,27 @@ fn audio_digest(name: &str) -> String {
 }
 
 #[test]
+fn conformance_probe_animates_plays_audio_and_updates_sram() {
+    let rom = build_probe("conformance");
+    let mut host = TestHost::<Core>::load(Content::Bytes(&rom)).unwrap();
+    let initial = host.save_ram().unwrap();
+    host.run_frames(59).unwrap();
+    let previous = host.video.last_frame().unwrap().data.to_vec();
+    let start = host.audio.samples().len();
+    host.run_frames(1).unwrap();
+    assert_ne!(host.video.last_frame().unwrap().data, previous);
+    assert!(
+        host.audio.samples()[start..]
+            .iter()
+            .any(|sample| sample.left != 0 && sample.right != 0)
+    );
+    let saved = host.save_ram().unwrap();
+    assert_ne!(saved[0], initial[0]);
+    host.reset().unwrap();
+    assert_eq!(host.save_ram().unwrap(), saved);
+}
+
+#[test]
 fn spinning_wait_exposes_the_interrupted_pc_on_frame_four() {
     // The original TEST cartridge doesn't trigger the reference's known
     // wait policy. Compare the spinning control, not a game-specific fix.

@@ -1,0 +1,11 @@
+# Retroflux GBA changelog
+
+## 0.1.0 — unreleased
+
+- Native Game Boy Advance core and libretro export, with battery saves
+  and [machine snapshots](src/state.rs) (format v3).
+- Frozen acceptance and lifecycle checks, original `.gba` export probe
+  and RetroArch metadata generation.
+
+See [release preparation](RELEASE.md) for qualification and distribution
+requirements. This version does not indicate a published binary.

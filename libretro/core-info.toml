@@ -1,0 +1,12 @@
+# Release identity. Lab reads version and extensions from the compiled core.
+id = "retroflux_gba"
+expected_name = "retroflux-gba"
+display_name = "Nintendo - Game Boy Advance (Retroflux GBA)"
+manufacturer = "Nintendo"
+systemname = "Game Boy Advance"
+systemid = "game_boy_advance"
+database = ["Nintendo - Game Boy Advance"]
+authors = ["Retroflux contributors"]
+# Set license only after distribution rights are confirmed.
+supports_no_game = false
+savestate = true
