@@ -110,6 +110,53 @@ fn thumb_poll_matches_steps_through_timer_irq_and_hblank_dma() {
 }
 
 #[test]
+fn thumb_mask_copy_wait_can_run_past_the_last_fifo_slot() {
+    // LDRH r1,[r2]; ADDS r4,r3,#0; ANDS r4,r1; CMP r4,#0; BEQ loop.
+    // Copy the mask on every pass; the load itself is not the AND destination.
+    // With a 16-cycle loop starting at 28, ADDS at 1022 crosses the
+    // timer deadline at 1023. The FIFO advances too late to latch byte 1
+    // before the 1024-cycle DAC callback. Sleeping (or an earlier timer)
+    // lets that byte reach both channels at half gain.
+    for (deadline, remove_idle, level) in [(1022, false, 2), (1023, false, 0), (1023, true, 2)] {
+        let setup = || {
+            let code = [0x8811u16, 0x1c1c, 0x400c, 0x2c00, 0xd0fa];
+            let mut image: Vec<_> = code.into_iter().flat_map(u16::to_le_bytes).collect();
+            image.resize(256, 0);
+            let mut gba = Gba::new(image);
+            let (cpu, sys) = (&mut gba.cpu, &mut gba.sys);
+            sys.settings.remove_idle = remove_idle;
+            io::write(sys, cpu, io::WAITCNT, 0x4014);
+            cpu.set_execution_mode(true);
+            cpu.jump(sys, BASE_CART);
+            cpu.r[2] = 0x0300_0100;
+            cpu.r[3] = 1;
+            sys.write16(cpu, cpu.r[2], 2);
+            io::write(sys, cpu, io::IE, 9);
+            io::write(sys, cpu, io::IME, 1);
+            io::write(sys, cpu, io::DISPSTAT, 8);
+            io::write(sys, cpu, io::SOUNDCNT_X, 0x80);
+            io::write(sys, cpu, io::SOUNDCNT_HI, 0x0300);
+            io::write32(sys, cpu, io::FIFO_A_LO, 0x0403_0201);
+            let period = (deadline - cpu.cycles) as u16;
+            io::write32(
+                sys,
+                cpu,
+                io::TM0CNT_LO,
+                0x00c0_0000 | u32::from(period.wrapping_neg()),
+            );
+            gba
+        };
+        let (gba, slept) = compare_until(setup, audio::SAMPLE_INTERVAL);
+        assert_eq!(slept, remove_idle);
+        assert_eq!(
+            gba.sys.audio.fifo.levels(0x0300),
+            (level, level),
+            "{deadline} {remove_idle}"
+        );
+    }
+}
+
+#[test]
 fn iwram_burst_matches_steps_when_fifo_refill_straddles_audio() {
     for phase in -4..=4 {
         let setup = || {

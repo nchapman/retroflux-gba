@@ -135,14 +135,48 @@ mise run lab -- diff --reference "$REFERENCE" --candidate "$CANDIDATE" \
 | `mgba_allow_opposing_directions` | `no`, `yes` | Like the pinned frontend, apply the preference to keypad reads on the first live option update, not initial load. |
 | `mgba_idle_optimization` | `Remove Known`, `Don't Remove` | Reload required. The former recognizes some interrupt waits; the latter keeps the CPU spinning. |
 
-`Remove Known` is not a cartridge database. Five F-Zero recordings outside
-acceptance match video and AV timing but diverge in audio at the default:
-both Maximum Velocity inputs first differ at frame 244, left sample 298
-(reference 0, candidate 6); all three GP Legend inputs at frame 423, left
-sample 98 (134 vs 133). With `Don't Remove` on **both** sides all five
-match. On a 1,920-frame input per title, comparing the two policies within
-each core changed only the candidate's audio. This narrows the investigation
-to idle recognition; it doesn't justify changing the acceptance settings.
+**Open idle-policy difference (bbe03bc).** With the pinned defaults, all five
+F-Zero recordings outside acceptance match video and AV through the end
+(17,280 frames). Both Maximum Velocity inputs first differ at frame 244,
+left sample 298 (reference 0, candidate 6); all three GP Legend inputs at
+frame 423, left sample 98 (134 vs 133). With each input and its content
+resolved from the same private plan:
+
+```sh
+mise run lab -- diff --reference "$REFERENCE" --candidate "$CANDIDATE" \
+  --reference-option mgba_use_bios=OFF --reference-option mgba_frameskip=0 \
+  --compare video,audio,av --first-per-channel --replay-input "$RECORDING" "$CONTENT"
+```
+
+All five match with `Don't Remove` on both sides **or** on the candidate
+alone. On the 1,920-frame route per title, switching policies within each
+core changed only the candidate's audio.
+
+A diagnostic build also matched all five by retaining the repeated `ram_poll`
+state instead of calling `io::halt`, so the decoder ran every iteration of
+that wait without batching. This and candidate-only `Don't Remove` both
+break Metal Slug Advance at frame 549 and Super Mario Advance 4 at 644.
+All four titles reach the same 16-cycle Thumb wait: aligned IWRAM halfword
+load, copy mask 1 with ADD #0, AND into the copy, compare with zero and
+branch back. Low registers, flags and branch PC repeat; all four encounter
+it with IE `0x2001`. Suppressing just the first sleep still gave both original
+F-Zero differences on the 1,920-frame routes.
+
+Candidate timing on those short routes (cycles from power-on, default vs
+spinning):
+
+- Maximum Velocity: the pulse 1 control write at 68,169,720 vs 68,169,729
+  straddles the 68,169,728 DAC boundary. The first nonzero PSG slot moves
+  by 256 cycles, before any nonzero FIFO output.
+- GP Legend: Timer 0 starts at the same cycle with the same 924-cycle
+  period. The overflow due at 118,345,979 runs ten cycles late vs on time,
+  crossing a DAC slot while both CPUs are awake. At 118,367,231 the sleeping
+  CPU permits an on-time latch; spinning overruns by one cycle and misses
+  the last FIFO slot. The [original deadline probe](src/gba/deadlines.rs)
+  isolates that one-cycle effect against single stepping.
+
+The missing evidence is a title-independent discriminator for sleep entry.
+Keep the policy and valid waits intact; don't compensate in the mixer.
 
 `Detect and Remove`, external BIOS boot/skip, Game Boy Player
 forcing and the solar sensor are not supported. GB model, palette, palette
