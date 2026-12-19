@@ -52,6 +52,8 @@ pub const TM0CNT_LO: u32 = 0x100;
 pub const TM0CNT_HI: u32 = 0x102;
 /// Serial I/O control (I/O offset).
 pub const SIOCNT: u32 = 0x128;
+/// Normal 8-bit serial data or multiplayer send data (I/O offset).
+pub const SIODATA8: u32 = 0x12A;
 /// Key input, active low (I/O offset).
 pub const KEYINPUT: u32 = 0x130;
 /// Serial control (I/O offset).

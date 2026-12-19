@@ -16,7 +16,7 @@ use crate::gba::{System, affine, io, unpack};
 
 /// SoftReset: resets the stacks and IWRAM tail, restarts at the entry point.
 pub const SOFT_RESET: u8 = 0x00;
-/// RegisterRamReset: clears selected RAMs and the display registers.
+/// RegisterRamReset: clears selected RAMs and serial registers and forces blank.
 pub const REGISTER_RAM_RESET: u8 = 0x01;
 /// Halt: low power until an enabled interrupt.
 pub const HALT: u8 = 0x02;
@@ -311,11 +311,12 @@ fn soft_reset(cpu: &mut Cpu, sys: &mut System) {
         crate::gba::BASE_CART
     };
     cpu.set_execution_mode(false);
-    cpu.cycles += cpu.write_pc(sys, entry);
+    // The high-level dispatch charge includes the hand-off to the entry point.
+    cpu.jump(sys, entry);
 }
 
 /// RegisterRamReset: the display is forced to a blank frame and the
-/// selected memories clear.
+/// selected memories and serial registers reset.
 fn register_ram_reset(cpu: &mut Cpu, sys: &mut System) {
     let registers = cpu.r[0];
     let mut cycles = 0;
@@ -339,6 +340,13 @@ fn register_ram_reset(cpu: &mut Cpu, sys: &mut System) {
     }
     if registers & 0x10 != 0 {
         mem.oam.fill(0);
+    }
+    if registers & 0x20 != 0 {
+        // Clear the serial control in normal mode before selecting GPIO.
+        // With no cable attached, the input line reads high.
+        io::write(sys, cpu, io::SIOCNT, 0);
+        io::write(sys, cpu, io::SIODATA8, 0);
+        io::write(sys, cpu, io::RCNT, io::RCNT_INITIAL);
     }
 }
 

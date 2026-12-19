@@ -59,8 +59,10 @@ impl Pulse {
         }
     }
 
+    // A trigger starts the sweep timer even with the DAC disabled. Its
+    // divider changes affect the phase caught up on the next write.
     pub(super) fn clock_sweep(&mut self, time: i64) {
-        if !self.enabled || self.sweep_delay == 0 {
+        if self.sweep_delay == 0 {
             return;
         }
         self.sweep_delay -= 1;
@@ -74,7 +76,7 @@ impl Pulse {
                 self.divider = target;
                 self.shadow = target;
                 // The overflow detector looks one sweep ahead.
-                self.enabled = self.sweep_target() < 2048;
+                self.enabled &= self.sweep_target() < 2048;
             }
         }
     }
@@ -175,6 +177,18 @@ mod tests {
         pulse.clock_sweep(0);
         assert_eq!(pulse.divider, 1536);
         assert!(!pulse.enabled); // Lookahead would reach 2304.
+    }
+
+    #[test]
+    fn disabled_dac_keeps_clocking_a_triggered_sweep_without_enabling_output() {
+        let mut pulse = Pulse::default();
+        pulse.write_sweep(0, 0x16);
+        pulse.write(0, 1, 2);
+        pulse.write(0, 3, 0x84);
+        assert!(!pulse.enabled);
+        pulse.clock_sweep(98304);
+        assert_eq!(pulse.divider, 1040);
+        assert!(!pulse.enabled);
     }
 
     #[test]

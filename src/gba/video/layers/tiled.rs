@@ -2,7 +2,7 @@
 //! Keep the two frontmost palette indices, then resolve blending and color once.
 use super::{
     BACKDROP, DisplayMemory, ENABLED_MAX, OBJ, Pixel, Renderer, WIDTH, affine_index, color565,
-    contains, effect, half, io,
+    contains, effect, effect_mask, half, io, object_window_mask,
 };
 
 // Order in bits 10..15, OBJ translucency in bit 9, palette index in
@@ -96,6 +96,36 @@ fn text_row(sys: &DisplayMemory<'_>, ctrl: u16, scroll: usize, y: usize) -> [u8;
     line
 }
 
+// Cached rows have no window boundaries. Re-read only short spans that
+// start and end inside one tile; never alter the shared decoded row.
+fn clip_flipped_tiles(
+    sys: &DisplayMemory<'_>,
+    bg: u32,
+    scroll: usize,
+    y: usize,
+    indices: &mut [u8; WIDTH],
+) {
+    if sys.reg(io::DISPCNT) & 0x6000 == 0 {
+        return;
+    }
+    let [left0, right0] = sys.reg(0x40).to_be_bytes();
+    let [left1, right1] = sys.reg(0x42).to_be_bytes();
+    for start in [0, left0, right0, left1, right1].map(usize::from) {
+        if start >= WIDTH
+            || start > 0
+                && super::window(sys, start - 1, y, false).0
+                    == super::window(sys, start, y, false).0
+        {
+            continue;
+        }
+        if let Some(end) = super::clipped_end(sys, y, start, scroll) {
+            for (offset, index) in indices[start..end].iter_mut().enumerate() {
+                *index = super::text_index(sys, bg, start + offset, y, start) as u8;
+            }
+        }
+    }
+}
+
 impl Renderer {
     fn fill_masks(&self, sys: &DisplayMemory<'_>, y: usize, masks: &mut [u16; WIDTH]) {
         let display = sys.reg(io::DISPCNT);
@@ -105,9 +135,10 @@ impl Renderer {
         let outside = sys.reg(0x4a);
         masks.fill(outside & 63);
         if display & 0x8000 != 0 {
+            let inside = object_window_mask(sys);
             for (mask, sprite) in masks.iter_mut().zip(&self.sprites) {
                 if sprite.window {
-                    *mask = outside >> 8 & 63;
+                    *mask = inside;
                 }
             }
         }
@@ -193,6 +224,7 @@ impl Renderer {
                     .text_row(bg, ctrl, scroll, line, &mut indices, || {
                         text_row(sys, ctrl, scroll, line)
                     });
+                clip_flipped_tiles(sys, bg as u32, scroll, y, &mut indices);
             }
             layers.add(bg, ctrl, &indices, alpha);
         }
@@ -209,17 +241,19 @@ impl Renderer {
             for (x, out) in self.row.iter_mut().enumerate() {
                 let top = layers.top[x];
                 let color = half(palette, usize::from(top & INDEX) * 2);
-                *out = color565(if (top == BACK) & (layers.masks[x] & 32 != 0) {
-                    faded
-                } else {
-                    color
-                });
+                *out = color565(
+                    if (top == BACK) & (effect_mask(layers.masks[x], BACKDROP) & 32 != 0) {
+                        faded
+                    } else {
+                        color
+                    },
+                );
             }
             return;
         }
         for (x, out) in self.row.iter_mut().enumerate() {
-            let mask = layers.masks[x];
             let top = pixel(palette, layers.top[x]);
+            let mask = effect_mask(layers.masks[x], top.layer);
             *out = if top.translucent || ((blend & top.layer != 0) & (mask & 32 != 0)) {
                 let lower = pixel(palette, layers.lower[x]);
                 color565(effect(sys, top, lower, mask))

@@ -21,3 +21,38 @@ fn reset_retains_vram_but_clears_palette_oam_and_work_ram() {
         assert!(bank.iter().all(|&byte| byte == 0));
     }
 }
+
+#[test]
+fn register_ram_reset_leaves_multiplayer_for_gpio_only_when_requested() {
+    use native_retroflux_gba::gba::{bios, io};
+    let mut gba = Gba::new(vec![0; 512]);
+    let (sys, cpu) = (&mut gba.sys, &mut gba.cpu);
+    io::write(sys, cpu, io::RCNT, 0);
+    io::write(sys, cpu, io::SIOCNT, 0x2000);
+    io::write(sys, cpu, io::SIODATA8, 0x1234);
+    cpu.r[0] = 1;
+    bios::swi(cpu, sys, bios::REGISTER_RAM_RESET);
+    assert_eq!(io::read(sys, cpu, io::RCNT), 0);
+    assert_eq!(io::read(sys, cpu, io::SIOCNT), 0x200c);
+    cpu.r[0] = 0x20;
+    bios::swi(cpu, sys, bios::REGISTER_RAM_RESET);
+    assert_eq!(io::read(sys, cpu, io::RCNT), 0x8000);
+    assert_eq!(io::read(sys, cpu, io::SIOCNT), 4);
+    assert_eq!(io::read(sys, cpu, io::SIODATA8), 0);
+}
+
+#[test]
+fn soft_reset_refills_the_cartridge_pipeline_without_a_second_fetch_charge() {
+    use native_retroflux_gba::gba::bios;
+    let mut rom = vec![0; 512];
+    rom[..4].copy_from_slice(&0xea00_002eu32.to_le_bytes());
+    let mut gba = Gba::new(rom);
+    let (sys, cpu) = (&mut gba.sys, &mut gba.cpu);
+    cpu.jump(sys, 0x0800_0100);
+    let start = cpu.cycles;
+    bios::swi(cpu, sys, bios::SOFT_RESET);
+    assert_eq!(cpu.r[15], 0x0800_0004);
+    assert_eq!(cpu.prefetch[0], 0xea00_002e);
+    // ARM dispatcher at the default cartridge waits: 45 + 4 + 7 + 5.
+    assert_eq!(cpu.cycles - start, 61);
+}

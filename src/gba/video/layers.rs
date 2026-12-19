@@ -36,8 +36,20 @@ fn block_origin(sys: &DisplayMemory<'_>, ctrl: u16, x: usize, y: usize) -> (usiz
     (x - x % ((size & 15) + 1), y - y % ((size >> 4 & 15) + 1))
 }
 
-fn text(sys: &DisplayMemory<'_>, bg: u32, x: usize, y: usize, span_start: usize) -> Option<Pixel> {
+// A flipped tile clipped at both ends of a window span is read backwards
+// from the count of visible texels, not from the unclipped tile edge.
+fn clipped_end(sys: &DisplayMemory<'_>, y: usize, start: usize, scroll: usize) -> Option<usize> {
+    let offset = (start + scroll) & 7;
+    if offset == 0 || sys.reg(io::DISPCNT) & 0x6000 == 0 {
+        return None;
+    }
+    let region = window(sys, start, y, false).0;
+    (start + 1..start + 8 - offset).find(|&x| x == WIDTH || window(sys, x, y, false).0 != region)
+}
+
+fn text_index(sys: &DisplayMemory<'_>, bg: u32, x: usize, y: usize, span_start: usize) -> usize {
     let ctrl = sys.reg(8 + 2 * bg);
+    let screen_y = y;
     let (x, y) = block_origin(sys, ctrl, x, y);
     let scroll = usize::from(sys.reg(0x10 + 4 * bg));
     // At a rectangular window edge the renderer reloads a partial mosaic
@@ -56,16 +68,27 @@ fn text(sys: &DisplayMemory<'_>, bg: u32, x: usize, y: usize, span_start: usize)
     let offset = map * 2048 + ((y / 8) & 31) * 64 + ((x / 8) & 31) * 2;
     let vram = &sys.mem.vram;
     let entry = half(vram, offset & 0xffff);
-    let col = if entry & 0x400 != 0 { 7 - x % 8 } else { x % 8 };
+    let col = if entry & 0x400 == 0 {
+        x % 8
+    } else if let Some(end) = clipped_end(sys, screen_y, span_start, scroll) {
+        (end + scroll - 1).wrapping_sub(x) & 7
+    } else {
+        7 - x % 8
+    };
     let row = if entry & 0x800 != 0 { 7 - y % 8 } else { y % 8 };
     let wide = ctrl & 0x80 != 0;
     let base = usize::from(ctrl >> 2 & 3) * 0x4000;
     let line = usize::from(entry & 1023) * 8 + row;
     let at = base + line * if wide { 8 } else { 4 };
     if at >= 0x10000 {
-        return None;
+        return 0;
     }
-    let index = tile_index(vram, at, col, wide, usize::from(entry >> 12));
+    tile_index(vram, at, col, wide, usize::from(entry >> 12))
+}
+
+fn text(sys: &DisplayMemory<'_>, bg: u32, x: usize, y: usize, span_start: usize) -> Option<Pixel> {
+    let ctrl = sys.reg(8 + 2 * bg);
+    let index = text_index(sys, bg, x, y, span_start);
     (index != 0).then(|| Pixel {
         color: half(&sys.mem.palette, index * 2),
         layer: 1 << bg,
@@ -154,6 +177,28 @@ fn contains(bounds: u16, point: usize) -> bool {
     }
 }
 
+// The OBJ window selects a different brightness palette for backgrounds.
+// Sprites and the backdrop retain the outside palette. Carry the difference
+// in bit 6 until the winning layer is known; rectangles replace both masks.
+fn object_window_mask(sys: &DisplayMemory<'_>) -> u16 {
+    let outside = sys.reg(0x4a);
+    let inside = outside >> 8 & 63;
+    let difference = if sys.reg(0x50) & 0x80 != 0 {
+        (inside ^ outside) & 32
+    } else {
+        0
+    };
+    inside | difference << 1
+}
+
+fn effect_mask(mask: u16, layer: u16) -> u16 {
+    if layer == OBJ || layer == BACKDROP {
+        mask ^ (mask >> 1 & 32)
+    } else {
+        mask
+    }
+}
+
 fn window(sys: &DisplayMemory<'_>, x: usize, y: usize, obj_window: bool) -> (u32, u16) {
     let display = sys.reg(io::DISPCNT);
     if display & 0xe000 == 0 {
@@ -167,7 +212,14 @@ fn window(sys: &DisplayMemory<'_>, x: usize, y: usize, obj_window: bool) -> (u32
             return (i + 1, sys.reg(0x48) >> (8 * i) & 63);
         }
     }
-    (0, sys.reg(0x4a) >> if obj_window { 8 } else { 0 } & 63)
+    (
+        0,
+        if obj_window {
+            object_window_mask(sys)
+        } else {
+            sys.reg(0x4a) & 63
+        },
+    )
 }
 
 fn effect(sys: &DisplayMemory<'_>, top: Pixel, lower: Pixel, mask: u16) -> u16 {
@@ -569,7 +621,7 @@ impl Renderer {
                     }
                 }
             }
-            *out = color565(effect(sys, top, lower, mask));
+            *out = color565(effect(sys, top, lower, effect_mask(mask, top.layer)));
         }
     }
 }
@@ -796,6 +848,61 @@ mod tests {
         sys.mem.vram[0x801] = 1; // tile 256 in 8bpp
         sys.set_reg(8, 0x18c);
         assert!(text(&sys.display_memory(), 0, 0, 0, 0).is_none());
+    }
+
+    #[test]
+    fn object_window_brightness_selects_background_but_not_sprite_or_backdrop() {
+        let mut sys = System::new(Vec::new());
+        sys.set_reg(0, 0x9140);
+        sys.set_reg(8, 0x100);
+        sys.set_reg(0x4a, 0x3f1f);
+        sys.set_reg(0x50, 0xbf);
+        sys.set_reg(0x54, 16);
+        sys.mem.palette[0x202] = 31;
+        // Three OBJ-window pixels over a sprite, a BG and the backdrop.
+        for object in sys.mem.oam[16..].as_chunks_mut::<8>().0 {
+            object[1] = 2;
+        }
+        sys.mem.oam[1] = 8;
+        sys.mem.oam[12] = 1;
+        sys.mem.vram[0x10000..0x10002].copy_from_slice(&[0x11, 1]);
+        sys.mem.vram[0x10020] = 1;
+        sys.mem.vram[0] = 0x10;
+        let mut r = Renderer::new();
+        r.enabled[0] = ENABLED_MAX;
+        r.compose_line(&sys.display_memory(), 0, 0);
+        let expected = [color565(31), color565(0x7fff), 0];
+        assert_eq!(r.row[..3], expected);
+        r.compose_pixels(&sys.display_memory(), 0, 0);
+        assert_eq!(r.row[..3], expected);
+        sys.set_reg(0x50, 0xa0);
+        r.compose_line(&sys.display_memory(), 0, 0);
+        assert_eq!(r.row[2], 0);
+    }
+
+    #[test]
+    fn flipped_text_clipped_at_both_window_edges_reverses_only_the_visible_count() {
+        let mut sys = System::new(Vec::new());
+        sys.set_reg(0, 0x6100);
+        sys.set_reg(8, 0x100);
+        sys.set_reg(0x40, 0x0610);
+        sys.set_reg(0x42, 0x0001);
+        sys.set_reg(0x44, 1);
+        sys.set_reg(0x46, 1);
+        sys.set_reg(0x48, 0x0101);
+        sys.set_reg(0x4a, 1);
+        sys.mem.vram[0x801] = 4;
+        sys.mem.vram[..4].copy_from_slice(&[0x21, 0x43, 0x65, 0x87]);
+        for i in 1..=8 {
+            sys.mem.palette[2 * i] = i as u8;
+        }
+        let mut r = Renderer::new();
+        r.enabled[0] = ENABLED_MAX;
+        let expected = [8, 5, 4, 3, 2, 1, 2, 1].map(color565);
+        r.compose_line(&sys.display_memory(), 0, 0);
+        assert_eq!(r.row[..8], expected);
+        r.compose_pixels(&sys.display_memory(), 0, 0);
+        assert_eq!(r.row[..8], expected);
     }
 
     #[test]
