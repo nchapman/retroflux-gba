@@ -483,9 +483,12 @@ fn taken_branch<const FOLD: bool>(
 ) {
     let offset = (opcode as u8 as i8 as i32) << 1;
     let target = cpu.r[PC].wrapping_add(offset as u32);
-    let poll = (condition == 0 && offset <= -10 && (8..=13).contains(&cpu.active_region))
-        .then(|| ram_poll(cpu, sys, target))
-        .flatten();
+    let poll = (sys.settings.remove_idle
+        && condition == 0
+        && offset <= -10
+        && (8..=13).contains(&cpu.active_region))
+    .then(|| ram_poll(cpu, sys, target))
+    .flatten();
     cpu.cycles += cycles + cpu.write_pc(sys, target);
     cpu.poll = poll;
     // Probe loads and calls in equality waits or short loops (e.g. load,
@@ -566,6 +569,8 @@ fn stable_stack(cpu: &Cpu, sys: &mut System, op: u32) -> bool {
     matches!(address >> 24, 2 | 3) && sys.read32(cpu, address) == cpu.r[reg]
 }
 
+// This is not idle removal: even with "Don't Remove", account for every
+// iteration's cycles and stop at the same instruction as the slow decoder.
 // Execute a real iteration, admitting only register operations, branches
 // within Game Pak ROM and stable memory accesses. No memory changes,
 // clock-dependent reads or exceptions. Check each address at the access:

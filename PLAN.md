@@ -113,6 +113,34 @@ independent synthetic fixtures; no marker does not imply no backup storage.
    pilot. Expand by observed device coverage, not per-game exceptions. Keep
    performance optimizations behind differential tests.
 
+## GBA options outside acceptance
+
+The SDK and libretro export use the same keys and values. A separate Lab
+`diff` can override both cores without changing a plan or lock:
+
+```sh
+mise run lab -- diff --reference "$REFERENCE" --candidate "$CANDIDATE" \
+  --reference-option mgba_use_bios=OFF \
+  --reference-option mgba_frameskip=2 --candidate-option mgba_frameskip=2 \
+  --reference-option mgba_audio_low_pass_filter=enabled \
+  --candidate-option mgba_audio_low_pass_filter=enabled \
+  --replay-input "$RECORDING" "$CONTENT"
+```
+
+| Option | Values (default first) | Behavior |
+|---|---|---|
+| `mgba_frameskip` | `0` through `10` | Hold the last picture for this many steps. Input, audio and emulation continue. |
+| `mgba_audio_low_pass_filter` | `disabled`, `enabled` | Filter stereo output after resampling. |
+| `mgba_audio_low_pass_range` | `60`; `5`–`95` in steps of `5` | Percentage of the previous filtered sample fed back per channel. |
+| `mgba_allow_opposing_directions` | `no`, `yes` | Like the pinned frontend, apply the preference to keypad reads on the first live option update, not initial load. |
+| `mgba_idle_optimization` | `Remove Known`, `Don't Remove` | Reload required. The former recognizes some interrupt waits; the latter keeps the CPU spinning. |
+
+`Remove Known` is not a cartridge database. Two F-Zero recordings outside
+acceptance differ in audio with this default but match with `Don't Remove`
+on both sides. `Detect and Remove`, external BIOS boot/skip, Game Boy Player
+forcing and the solar sensor are not supported. GB model, palette, palette
+preset and SGB border options don't apply to this GBA-only core.
+
 ## Lifecycle gates
 
 Lab reuses the frozen inputs. After rebuilding and running `doctor`, run
@@ -145,8 +173,9 @@ the same frame is treated as a probe for absent storage. This is a heuristic,
 not a board database. It never applies to pre-existing non-erased saves.
 
 Reset preserves VRAM and DAC history, unlike a fresh power-on. Snapshot
-format v2 adds affine BG3 state, cartridge debug registers and the pending
-DAC mixer slots. Earlier snapshots are rejected; battery files are separate.
+format v3 includes the selected options, keypad preference latch, filter
+history and frameskip phase. Restore requires the same options and format
+version; battery files are separate.
 
 **Done for the declared scope:** every frozen case matches from cold load to
 its expected endpoint on video, audio, AV and shutdown with no blockers.

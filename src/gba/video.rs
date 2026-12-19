@@ -75,6 +75,7 @@ pub struct Video {
     pub should_stall: bool,
     /// Frames presented since reset.
     pub frame_counter: u32,
+    skip_remaining: u8,
     /// The frame presented at the last VBlank in RGB565 (red in bits 11-15,
     /// green in 6-10, blue in 0-4).
     pub output: Vec<u16>,
@@ -128,8 +129,8 @@ pub struct Renderer {
 
 // The frame and reset-row mask are observable. The decoded row cache,
 // object indices and line scratch are rebuilt from restored physical memory.
-crate::state::record!(Video { vcount, hblank_next, frame_done, should_stall, frame_counter, output, renderer }
-    check |v| v.vcount < VERTICAL_TOTAL);
+crate::state::record!(Video { vcount, hblank_next, frame_done, should_stall, frame_counter, skip_remaining, output, renderer }
+    check |v| v.vcount < VERTICAL_TOTAL && v.skip_remaining <= 10);
 crate::state::record!(Renderer {
     sx, sy, refx, refy, dx, dmx, dy, dmy, bg3_offset, enabled, next_y, nonzero_registers, reset_rows,
 } check |r| r.next_y < super::HEIGHT && r.enabled.iter().all(|n| (-4..=ENABLED_MAX).contains(n))
@@ -146,6 +147,7 @@ impl Video {
             frame_done: false,
             should_stall: false,
             frame_counter: 0,
+            skip_remaining: 0,
             output: vec![0; super::WIDTH * super::HEIGHT],
             renderer: Renderer::new(),
         }
@@ -159,6 +161,7 @@ impl Video {
         self.frame_done = false;
         self.should_stall = false;
         self.frame_counter = 0;
+        self.skip_remaining = 0;
         self.renderer = Renderer::new();
         // Rows never drawn yet read as the forced-blank white.
         self.output.fill(color565(0x7FFF));
@@ -195,7 +198,12 @@ impl Video {
     fn enter_vblank(sys: &mut System, dispstat: u16, late: i64) {
         let dispstat = dispstat | DISPSTAT_VBLANK;
         sys.set_reg(io::DISPSTAT, dispstat);
-        sys.video.renderer.finish_frame();
+        if sys.video.skip_remaining == 0 {
+            sys.video.renderer.finish_frame();
+            sys.video.skip_remaining = sys.settings.frameskip;
+        } else {
+            sys.video.skip_remaining -= 1;
+        }
         dma::run_vblank(sys, -late);
         if dispstat & DISPSTAT_VBLANK_IRQ != 0 {
             sys.raise_irq(IRQ_VBLANK, late);
@@ -210,10 +218,13 @@ impl Video {
         let dispstat = sys.reg(io::DISPSTAT) | DISPSTAT_HBLANK;
         sys.set_reg(io::DISPSTAT, dispstat);
         if sys.video.vcount < VERTICAL_PIXELS {
-            sys.video.draw_scanline(&DisplayMemory {
-                mem: &sys.mem,
-                regs: &sys.regs,
-            });
+            // Skipping only suppresses drawing; timing, DMA and IRQs continue.
+            if sys.video.skip_remaining == 0 {
+                sys.video.draw_scanline(&DisplayMemory {
+                    mem: &sys.mem,
+                    regs: &sys.regs,
+                });
+            }
             dma::run_hblank(sys, -late);
         }
         if (2..VERTICAL_PIXELS + 2).contains(&sys.video.vcount) {

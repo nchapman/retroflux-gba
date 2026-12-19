@@ -58,6 +58,22 @@ fn declared_av_info_matches_the_reference() {
 }
 
 #[test]
+fn unsupported_options_are_rejected_without_changing_the_session() {
+    let mut host = TestHost::<Core>::load(Content::None).unwrap();
+    let before = host.capture_state().unwrap();
+    for (key, value) in [
+        ("mgba_idle_optimization", "Detect and Remove"),
+        ("mgba_audio_low_pass_range", "61"),
+        ("mgba_frameskip", "11"),
+        ("mgba_use_bios", "ON"),
+    ] {
+        assert!(TestHost::<Core>::load_with_options(Content::None, &[(key, value)]).is_err());
+        assert!(host.session().set_option(key, value).is_err());
+    }
+    assert_eq!(host.capture_state().unwrap(), before);
+}
+
+#[test]
 fn short_content_is_rejected() {
     assert!(TestHost::<Core>::load(Content::Bytes(&[0])).is_err());
 }

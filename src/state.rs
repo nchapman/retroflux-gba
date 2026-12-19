@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 mod tests;
 
 const MAGIC: &[u8; 4] = b"RFGA";
-const VERSION: u16 = 2;
+const VERSION: u16 = 3;
 const HASH: usize = 32;
 const HEADER: usize = MAGIC.len() + u16::SIZE + HASH;
 
@@ -143,11 +143,12 @@ impl Field for Vec<u8> {
 }
 
 record!(([u32; 8], u32, u32) { 0, 1, 2 });
-record!(Drain { average } check |d| (0.0..=2048.0).contains(&d.average));
+record!(Drain { average, filtered } check |d| (0.0..=2048.0).contains(&d.average)
+    && d.filtered.iter().all(|v| i16::try_from(*v).is_ok()));
 record!(gba::Gba { cpu, sys });
 record!(gba::System {
     mem, timeline, regs, video, timers, audio, dma, bus, bios_prefetch, bios_stall,
-    last_prefetched_pc, halted, early_exit, keys, dma_pc, cpu_pc, performing_dma, cpu_blocked,
+    last_prefetched_pc, halted, early_exit, keys, settings, options_updated, dma_pc, cpu_pc, performing_dma, cpu_blocked,
 } check |s| {
     let control = s.reg(gba::io::WAITCNT);
     let mut expected = crate::memory::WaitStates::new();
@@ -266,6 +267,9 @@ impl Core {
         machine.read_field(&mut input)?;
         drain.read_field(&mut input)?;
         input.finish()?;
+        if machine.sys.settings != self.machine.sys.settings {
+            return Err("snapshot uses different GBA options".into());
+        }
         let mem = &mut machine.sys.mem;
         let live = &mut self.machine.sys.mem;
         if !valid_window(&machine.cpu, live) {

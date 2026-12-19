@@ -90,6 +90,8 @@ pub struct System {
     pub early_exit: bool,
     /// Active-low key state (bit set means released).
     pub keys: u16,
+    pub(crate) settings: crate::options::Settings,
+    pub(crate) options_updated: bool,
     /// Program counter when the DMA in flight began, for open-bus reads.
     pub dma_pc: u32,
     /// Program counter of the last instruction begun.
@@ -122,6 +124,8 @@ impl System {
             halted: false,
             early_exit: false,
             keys: 0x3FF,
+            settings: crate::options::Settings::default(),
+            options_updated: false,
             dma_pc: 0,
             cpu_pc: 0,
             performing_dma: false,
@@ -289,6 +293,8 @@ impl Gba {
         // intact until software overwrites it. Only power-on starts with zeros.
         sys.mem.vram = std::mem::take(&mut self.sys.mem.vram);
         sys.audio.inherit_dac(&self.sys.audio);
+        sys.settings = self.sys.settings;
+        sys.options_updated = self.sys.options_updated;
         sys.mem.save = save;
         self.sys = sys;
         let entry = if self.sys.mem.rom_len() >= 0xC4 {

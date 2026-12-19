@@ -4,6 +4,7 @@
 pub mod arm;
 pub mod gba;
 mod memory;
+mod options;
 mod state;
 pub mod timeline;
 
@@ -96,6 +97,7 @@ pub struct Core {
 /// survives a reset.
 struct Drain {
     average: f32,
+    filtered: [i32; 2],
 }
 
 impl Drain {
@@ -105,6 +107,21 @@ impl Drain {
     fn new() -> Self {
         Self {
             average: gba::audio::NOMINAL_SAMPLES as f32,
+            filtered: [0; 2],
+        }
+    }
+
+    /// One pole per channel, after resampling. Quantize the feedback on
+    /// every sample, including rounding negative results toward minus infinity.
+    fn filter(&mut self, samples: &mut [[i16; 2]], strength: u8) {
+        const ONE: i32 = 1 << 16;
+        let feedback = i32::from(strength) * ONE / 100;
+        for pair in samples {
+            for (sample, last) in pair.iter_mut().zip(&mut self.filtered) {
+                let input = i32::from(*sample);
+                *last = (input * (ONE - feedback) + *last * feedback) >> 16;
+                *sample = *last as i16;
+            }
         }
     }
 
@@ -126,6 +143,27 @@ impl Emulator for Core {
         supports_no_content: true,
     };
     const INPUT_DESCRIPTORS: &'static [InputDescriptor] = INPUT_DESCRIPTORS;
+
+    const OPTIONS: &'static [retroflux_sdk::CoreOption] = options::OPTIONS;
+    const STARTUP_ONLY_OPTIONS: &'static [&'static str] = &[options::IDLE];
+
+    fn load_configured(content: Content<'_>, choices: &[(&str, &str)]) -> Result<Self, CoreError> {
+        let mut core = Self::load(content)?;
+        for &(key, value) in choices {
+            core.machine.sys.settings.apply(key, value)?;
+        }
+        Ok(core)
+    }
+
+    fn set_option(&mut self, key: &str, value: &str) -> Result<(), CoreError> {
+        if key == options::IDLE {
+            return Err("idle loop changes require a reload".into());
+        }
+        let sys = &mut self.machine.sys;
+        sys.settings.apply(key, value)?;
+        sys.options_updated = true;
+        Ok(())
+    }
 
     fn load(content: Content<'_>) -> Result<Self, CoreError> {
         let rom = match content {
@@ -186,11 +224,12 @@ impl Emulator for Core {
             gba::WIDTH,
         )?;
         let released = self.drain.release(self.machine.sys.audio.available());
-        let samples: Vec<_> = self
-            .machine
-            .sys
-            .audio
-            .take(released)?
+        let mut pairs = self.machine.sys.audio.take(released)?;
+        let settings = self.machine.sys.settings;
+        if settings.low_pass {
+            self.drain.filter(&mut pairs, settings.range);
+        }
+        let samples: Vec<_> = pairs
             .into_iter()
             .map(|[left, right]| StereoSample { left, right })
             .collect();

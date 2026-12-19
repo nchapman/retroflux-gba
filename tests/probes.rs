@@ -41,8 +41,11 @@ fn repo_root() -> PathBuf {
 
 /// Assemble `tests/probes/NAME.s` into a cartridge image.
 fn build_probe(name: &str) -> Vec<u8> {
-    let out =
-        std::env::temp_dir().join(format!("retroflux-gba-probe-{}-{name}", std::process::id()));
+    let out = std::env::temp_dir().join(format!(
+        "retroflux-gba-probe-{}-{:?}-{name}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
     let rom = out.with_extension("gba");
     let build = Command::new("python3")
         .arg(repo_root().join("tools/mkrom.py"))
@@ -55,7 +58,9 @@ fn build_probe(name: &str) -> Vec<u8> {
         "mkrom.py failed for {name}:\n{}",
         String::from_utf8_lossy(&build.stderr)
     );
-    std::fs::read(&rom).expect("read assembled probe")
+    let bytes = std::fs::read(&rom).expect("read assembled probe");
+    std::fs::remove_file(rom).expect("remove assembled probe");
+    bytes
 }
 
 /// Recorded steps: `(step, sha256 of the raw RGB565 frame, audio samples)`.
@@ -183,6 +188,86 @@ fn timer_clocked_pcm_matches_the_reference() {
             (-599, -4244)
         ]
     );
+}
+
+#[test]
+fn opposing_directions_take_effect_on_the_first_live_option_update() {
+    use native_retroflux_gba::gba::video::color565;
+    use retroflux_sdk::Button;
+    let rom = build_probe("keypad");
+    let key = "mgba_allow_opposing_directions";
+    let mut host =
+        TestHost::<Core>::load_with_options(Content::Bytes(&rom), &[(key, "no")]).unwrap();
+    for (choice, expected) in [(None, 0x30e), (Some("no"), 0x3fe), (Some("yes"), 0x30e)] {
+        if let Some(value) = choice {
+            host.session().set_option(key, value).unwrap();
+        }
+        for _ in 0..2 {
+            let keys = [
+                Button::Left,
+                Button::Right,
+                Button::Up,
+                Button::Down,
+                Button::A,
+            ];
+            host.input
+                .push(keys.map(|button| ((0, button.control()), 1)).into());
+        }
+        host.run_frames(2).unwrap();
+        assert_eq!(
+            host.video.last_frame().unwrap().data[..2],
+            color565(expected).to_le_bytes()
+        );
+    }
+}
+
+#[test]
+fn skipped_frames_hold_the_picture_but_not_audio_or_emulation() {
+    let rom = build_probe("colors");
+    let mut host =
+        TestHost::<Core>::load_with_options(Content::Bytes(&rom), &[("mgba_frameskip", "2")])
+            .unwrap();
+    host.run_frames(1).unwrap();
+    let first = host.video.last_frame().unwrap().data.to_vec();
+    host.run_frames(2).unwrap();
+    assert_eq!(host.video.last_frame().unwrap().data, first);
+    assert_eq!(host.audio.samples().len(), 80 + 2 * 545);
+    host.run_frames(1).unwrap();
+    assert_ne!(host.video.last_frame().unwrap().data, first);
+    host.reset().unwrap();
+    host.run_frames(3).unwrap();
+    assert_eq!(host.video.last_frame().unwrap().data, first);
+}
+
+#[test]
+fn filtered_audio_and_skipped_video_resume_in_a_fresh_session() {
+    let rom = build_probe("direct");
+    let options = [
+        ("mgba_audio_low_pass_filter", "enabled"),
+        ("mgba_audio_low_pass_range", "50"),
+        ("mgba_frameskip", "3"),
+    ];
+    let load = || TestHost::<Core>::load_with_options(Content::Bytes(&rom), &options).unwrap();
+    let mut host = load();
+    host.run_frames(2).unwrap();
+    let samples = host.audio.samples();
+    assert_eq!((samples[5].left, samples[5].right), (4, 1));
+    assert_eq!((samples[6].left, samples[6].right), (-5, -2));
+    let start = samples.len();
+    let checkpoint = host.capture_state().unwrap();
+    let mut other = TestHost::<Core>::load(Content::Bytes(&rom)).unwrap();
+    assert!(other.restore_state(&checkpoint).is_err());
+    let mut restored = load();
+    restored.restore_state(&checkpoint).unwrap();
+    for _ in 0..5 {
+        host.run_frames(1).unwrap();
+        restored.run_frames(1).unwrap();
+        assert_eq!(
+            host.capture_state().unwrap(),
+            restored.capture_state().unwrap()
+        );
+        assert_eq!(&host.audio.samples()[start..], restored.audio.samples());
+    }
 }
 
 #[test]

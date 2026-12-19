@@ -128,7 +128,20 @@ pub fn read(sys: &mut System, cpu: &Cpu, address: u32) -> u16 {
         return 0x80 | sys.audio.channel_status();
     }
     if address == KEYINPUT {
-        return sys.keys;
+        // The pinned frontend only applies this preference on a live
+        // variable update. Keypad IRQ detection still sees the raw buttons.
+        let mut keys = sys.keys;
+        if sys.options_updated && !sys.settings.allow_opposing {
+            for axis in [
+                super::KEY_LEFT | super::KEY_RIGHT,
+                super::KEY_UP | super::KEY_DOWN,
+            ] {
+                if keys & axis == 0 {
+                    keys |= axis;
+                }
+            }
+        }
+        return keys;
     }
     if UNMAPPED.contains(&address) || matches!(address, DMA0CNT_LO | 0x0C4 | 0x0D0 | 0x0DC) {
         return 0;
