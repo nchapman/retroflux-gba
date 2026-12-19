@@ -1,5 +1,18 @@
-The filter coefficients and fixed-rate resampler in src/gba/audio/filter.rs
-are adapted from blip_buf 0.2.1 (https://github.com/mvdnes/blip_buf-rs).
+Blip Buffer — Copyright (C) 2003-2009 Shay Green
+
+The original C implementation was released under the GNU Lesser General
+Public License, version 2.1 or later (LGPL-2.1-or-later). See the version
+preserved in https://crates.io/crates/blip_buf-sys/0.1.4.
+
+On 2026-12-18 Retroflux contributors adapted the resampler and coefficient
+table from the Rust port, blip_buf 0.2.1 (https://github.com/mvdnes/blip_buf-rs),
+for fixed-rate GBA audio and save-state support in src/gba/audio/filter.rs.
+
+On 2026-12-19 we exercised the option in section 3 of LGPL 2.1 to apply
+the ordinary GNU General Public License, version 2 only, instead of the
+Lesser GPL to this copy of the adapted Blip Buffer code. See LICENSE.
+This election applies to this copy and its derivatives, not to the separate
+blip_buf crate used as a test dependency. The Rust port's MIT notice follows.
 
 The MIT License (MIT)
 

@@ -6,6 +6,8 @@
   and [machine snapshots](src/state.rs) (format v3).
 - Frozen acceptance and lifecycle checks, original `.gba` export probe
   and RetroArch metadata generation.
+- [GPL-2.0-only](LICENSE) licensing for the native core and libretro export,
+  with [Blip Buffer attribution](NOTICE-blip_buf) and export license checks.
 
 See [release preparation](RELEASE.md) for qualification and distribution
 requirements. This version does not indicate a published binary.

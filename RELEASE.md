@@ -43,18 +43,17 @@ sound quality, reference accuracy or all hardware modes. On success review
   corresponding source with pinned dependencies and build instructions.
   Require explicit approval before tagging or publishing.
 
-## Source publication hold
+## License and attribution
 
-GPL-2.0-only is the intended license, **not a current grant**. Keep the source
-and its history private until the audio filter attribution is resolved.
-[blip_buf 0.2.1](https://crates.io/crates/blip_buf/0.2.1) declares MIT
-([notice](NOTICE-blip_buf)), but the earlier C implementation of Blip Buffer
-by Shay Green (2003–2009) shipped in
-[blip_buf-sys 0.1.4](https://crates.io/crates/blip_buf-sys/0.1.4) uses
-LGPL-2.1-or-later. Review the filter and coefficient table in
-`src/gba/audio/filter.rs`, including their history, for upstream notice and
-licensing obligations before distributing them. Do not assume the Rust
-crate's metadata settles the origin of that material.
+The native core and libretro export are [GPL-2.0-only](LICENSE). Preserve
+[the Retroflux starter notice](NOTICE-Retroflux) and [the Blip Buffer
+attribution and MIT notice](NOTICE-blip_buf). Include required SDK,
+libretro and dependency notices after reviewing the shipped dependency graph.
 
-Review the original firmware substitute and document independent implementation
-relative to mGBA before licensing. Do not include a BIOS or reference binary.
+The [fixed-rate resampler](src/gba/audio/filter.rs) adapts Shay Green's
+Blip Buffer via Mathijs van de Nes's Rust port. We apply GPLv2 only to
+our adapted copy under [LGPL 2.1 §3](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html).
+The separate `blip_buf` crate is used only for tests and is not part of the export.
+
+The core implements BIOS services internally. Do not package a BIOS, mGBA,
+game images, recordings or development tools with the core.

@@ -7,6 +7,6 @@ systemname = "Game Boy Advance"
 systemid = "game_boy_advance"
 database = ["Nintendo - Game Boy Advance"]
 authors = ["Retroflux contributors"]
-# Set license only after distribution rights are confirmed.
+license = "GPL-2.0-only"
 supports_no_game = false
 savestate = true

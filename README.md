@@ -9,8 +9,19 @@ and [roadmap](ROADMAP.md) for scope and verification.
 and `libretro/` exports the same implementation. The checks below need no
 game ROMs or reference core.
 
-Install mise, Python 3 and Clang with ARMv4T support (on Linux also install `pkg-config`,
-`libasound2-dev` and `libudev-dev`). Review `mise.toml`, then run:
+## Build from source
+
+Install [mise](https://mise.jdx.dev/), Git, Python 3 and Clang with ARMv4T
+support. On Debian or Ubuntu, also install `pkg-config`, `libasound2-dev`
+and `libudev-dev`. Clone the repository:
+
+```sh
+git clone https://github.com/nchapman/retroflux-gba.git
+cd retroflux-gba
+```
+
+Review [mise.toml](mise.toml) before trusting it. Then install the pinned Rust
+toolchain, run the public checks and build the export:
 
 ```sh
 mise trust
@@ -18,14 +29,30 @@ mise install
 mise run check
 mise run doctor:public
 mise run build:export
+mise run conformance
 ```
 
 `check` includes a direct SDK vs debug libretro comparison on the original
 keypad probe: video, stereo samples, AV, RAM views and serialized state
 across input changes, restore, host battery edits and reset. `doctor:public`
 validates public plans and pins only. `build:export` builds the locked release
-workspace. Cartridge images must fit the 32 MiB Game Pak window; banked
+workspace. `conformance` exercises the release library with an original
+probe and generates RetroArch metadata in `target/info/`.
+
+## Run a game
+
+Load `target/release/libretroflux_gba_libretro.dylib` (`.so` on Linux) in
+a libretro frontend and open your own `.gba` file. No external BIOS is
+needed. Cartridge images must fit the 32 MiB Game Pak window; banked
 extensions are not supported.
+
+With the Retroflux frontend on PATH, try the release build (Linux: use `.so`):
+
+```sh
+retroflux run --core target/release/libretroflux_gba_libretro.dylib --headless --frames 60 game.gba
+```
+
+## Development and verification
 
 Run `mise run lab -- suite list` to see gameplay suites. The first Lab run
 builds the pinned release with Cargo and caches it across projects. No global
@@ -34,11 +61,6 @@ install or sibling checkout is needed. For a trusted development build, set
 
 See [quality checks](docs/quality.md) for coverage, dependency audits,
 advisory lints and ROM-free benchmark comparisons.
-With the Retroflux frontend on PATH, try the debug build (Linux: use `.so`):
-
-```sh
-retroflux run --core target/debug/libretroflux_gba_libretro.dylib --headless --frames 60
-```
 
 Read [PLAN.md](PLAN.md) and [ROADMAP.md](ROADMAP.md) before implementing devices.
 Copy `retroflux.local.example.toml` to `retroflux.local.toml` for private paths.
@@ -56,10 +78,13 @@ unset `RETROFLUX_LAB` for pinned release checks.
   and `verify:full`, stopping at the first failed gate. It does not publish anything. Optional
   TAS diagnostics remain separate (`mise run verify:tas`).
 
-See [gameplay verification](suites/gameplay/README.md) for project commands.
+See [gameplay verification](suites/gameplay/README.md) for project commands
+and [release preparation](RELEASE.md) for binary qualification and packaging.
 
-See [v0.1 release preparation](RELEASE.md) for the original test cartridge,
-export checks, RetroArch metadata and remaining distribution gates.
+## License
 
-No emulator license has been granted yet. See the [source publication hold](RELEASE.md#source-publication-hold)
-for the audio filter review. `NOTICE-Retroflux` covers only the starter material.
+Retroflux GBA is free software under the [GNU General Public License,
+version 2 only](LICENSE) (`GPL-2.0-only`), without warranty. The Retroflux
+starter retains its [MIT notice](NOTICE-Retroflux). See the [Blip Buffer
+notice](NOTICE-blip_buf) for the audio filter's attribution, GPLv2 election
+and Rust port MIT notice. No BIOS, game image or reference core is included.

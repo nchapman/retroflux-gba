@@ -1,4 +1,11 @@
-//! Fixed-rate adaptation of blip_buf 0.2.1 (MIT, see NOTICE-blip_buf).
+// SPDX-License-Identifier: GPL-2.0-only
+// Blip Buffer, Copyright (C) 2003-2009 Shay Green.
+// Rust port, Copyright (c) 2015 Mathijs van de Nes (MIT).
+// Retroflux contributors adapted the filter for fixed-rate output and snapshots.
+// 2026-12-19: We apply GPL version 2 only to this copy under LGPL 2.1 §3.
+// See LICENSE and NOTICE-blip_buf for the terms and upstream attribution.
+
+//! Fixed-rate adaptation of blip_buf 0.2.1.
 //! Its public API cannot snapshot pending impulses or the high-pass integrator.
 //! Here one output sample is exactly 512 clocks, and a commit always advances
 //! two samples, so the fractional origin stays at half an input clock.
