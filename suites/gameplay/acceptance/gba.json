@@ -704,6 +704,531 @@
           "label": "Goku faces an opponent in the bamboo forest."
         }
       ]
+    },
+    {
+      "id": "pac-man-collection",
+      "content": "roms/Pac-Man Collection (USA).zip",
+      "recording": "recordings/pac-man-collection.rfr",
+      "goal": "Play Pac-Man Collection. Press Start at the title. Choose the original Pac-Man mode if possible, otherwise the default game. Confirm with A or Start, releasing between presses. Start a one-player round. Once a maze appears, steer Pac-Man around corners, eat dots and dodge ghosts. Never pause in play.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "up",
+        "down",
+        "left",
+        "right"
+      ],
+      "decisions": 48,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1530,
+          "label": "Pac-Man moves through the right side of the multicolored maze with ghosts in pursuit."
+        }
+      ]
+    },
+    {
+      "id": "james-pond-codename-robocod",
+      "content": "roms/James Pond - Codename Robocod (USA) (En,Fr,Es,Pt).zip",
+      "recording": "recordings/james-pond-codename-robocod.rfr",
+      "goal": "Play James Pond - Codename Robocod. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Move right. Jump with A and attack with right+B.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "right+a",
+        "right+b"
+      ],
+      "decisions": 40,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": true,
+      "milestones": [
+        {
+          "frame": 1200,
+          "label": "James Pond stands on a stepped platform to the left of a row of spikes."
+        }
+      ]
+    },
+    {
+      "id": "spongebob-squarepants-supersponge",
+      "content": "roms/SpongeBob SquarePants - SuperSponge (USA, Europe).zip",
+      "recording": "recordings/spongebob-squarepants-supersponge.rfr",
+      "goal": "Play SpongeBob SquarePants - SuperSponge. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Move right. Jump with A and attack with right+B.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "right+a",
+        "right+b"
+      ],
+      "decisions": 48,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 2700,
+          "label": "SpongeBob stands to the left of a red jellyfish on a grassy ledge."
+        }
+      ]
+    },
+    {
+      "id": "pac-man-world",
+      "content": "roms/Pac-Man World (USA).zip",
+      "recording": "recordings/pac-man-world.rfr",
+      "goal": "Play Pac-Man World. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Move right. Jump with A and attack with right+B.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "right+a",
+        "right+b"
+      ],
+      "decisions": 48,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 2790,
+          "label": "Pac-Man runs along the wooden boardwalk past a HINT sign on the beach."
+        }
+      ]
+    },
+    {
+      "id": "moto-racer-advance",
+      "content": "roms/Moto Racer Advance (USA) (En,Fr,De,Es,It).zip",
+      "recording": "recordings/moto-racer-advance.rfr",
+      "goal": "Play Moto Racer Advance. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Confirm default race, vehicle and first track with A. Hold A to accelerate and steer.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "left+a",
+        "right+a",
+        "right"
+      ],
+      "decisions": 48,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 2160,
+          "label": "The motorcycle follows the dusty track past a right-turn sign in the savanna."
+        }
+      ]
+    },
+    {
+      "id": "pinball-of-the-dead-the",
+      "content": "roms/Pinball of the Dead, The (USA).zip",
+      "recording": "recordings/pinball-of-the-dead-the.rfr",
+      "goal": "Pinball of the Dead: Start, A and release to skip logos and choose the default table. Pull down then release to launch the ball, use L and R to hit the ball and score points.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "down",
+        "l",
+        "r",
+        "l+r",
+        "b"
+      ],
+      "decisions": 40,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 2325,
+          "label": "The clock face fills the center of the pinball table just before a ball save."
+        }
+      ]
+    },
+    {
+      "id": "shrek-hassle-at-the-castle",
+      "content": "roms/Shrek - Hassle at the Castle (USA) (En,Fr,De,Es,It,Nl).zip",
+      "recording": "recordings/shrek-hassle-at-the-castle.rfr",
+      "goal": "Play Shrek - Hassle at the Castle. Use Start to skip logos, A to select the default single player and first stage, and release between presses. Skip dialogue with A. Never pause after gameplay starts. Move right. Jump with A and attack with right+B.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "right+a",
+        "right+b"
+      ],
+      "decisions": 48,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 2610,
+          "label": "Shrek faces a villager on the forest path in the swamp."
+        }
+      ]
+    },
+    {
+      "id": "super-mario-advance-4-super-mario-bros-3",
+      "content": "roms/Super Mario Advance 4 - Super Mario Bros. 3 (USA, Australia) (Rev 1).zip",
+      "recording": "recordings/super-mario-advance-4-super-mario-bros-3.rfr",
+      "goal": "Play Super Mario Advance 4. Choose Super Mario Bros. 3 and an empty file with A. On the map move right to level 1, release and press A. Run right and jump to hit blocks.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right+a",
+        "right+b",
+        "right",
+        "b",
+        "up"
+      ],
+      "decisions": 80,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 3450,
+          "label": "Mario jumps from the blue block toward a green pipe in World 1-1."
+        }
+      ]
+    },
+    {
+      "id": "space-invaders",
+      "content": "roms/Space Invaders (USA, Europe).zip",
+      "recording": "recordings/space-invaders.rfr",
+      "goal": "Play Space Invaders. Press Start to skip the intro, then choose the one-player default campaign. Confirm with A, releasing between presses. Fire repeatedly with A or B, move left and right, and destroy invaders.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "left",
+        "right",
+        "left+a",
+        "right+a"
+      ],
+      "decisions": 32,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1740,
+          "label": "An orange explosion appears between the two groups of red invaders on Pluto."
+        }
+      ]
+    },
+    {
+      "id": "doom",
+      "content": "roms/Doom (USA, Europe).zip",
+      "recording": "recordings/doom.rfr",
+      "goal": "Play Doom. Use Start to skip the intro and select New Game with A, then confirm the first episode and skill level. Release A between presses. When in control, move forward through the level, open a door, turn and fire at enemies.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "up",
+        "left",
+        "right",
+        "up+a"
+      ],
+      "decisions": 40,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 1350,
+          "label": "The pistol fires at a soldier in front of the red brick wall."
+        }
+      ]
+    },
+    {
+      "id": "guilty-gear-x-advance-edition",
+      "content": "roms/Guilty Gear X - Advance Edition (USA).zip",
+      "recording": "recordings/guilty-gear-x-advance-edition.rfr",
+      "goal": "Play Guilty Gear X. Use Start to skip logos. Press A and release to choose the default one-player arcade mode and first fighter. Use A or Start to skip dialogue. During the fight approach your opponent and attack with A and B.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "right",
+        "right+b",
+        "left",
+        "up"
+      ],
+      "decisions": 48,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 2070,
+          "label": "Sol and Baiken clash at close range with 97 seconds on the clock."
+        }
+      ]
+    },
+    {
+      "id": "pokemon-pinball-ruby-sapphire",
+      "content": "roms/Pokemon Pinball - Ruby & Sapphire (USA).zip",
+      "recording": "recordings/pokemon-pinball-ruby-sapphire.rfr",
+      "goal": "Pokemon Pinball: use Start and A with releases to skip logos, start a new game and choose the first table. Press A to launch the ball. Keep it in play using the left and right flippers (left and A), and hit a target.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "left",
+        "left+a",
+        "down",
+        "b"
+      ],
+      "decisions": 48,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": true,
+      "milestones": [
+        {
+          "frame": 2340,
+          "label": "The ball is above the right flipper on the Ruby table."
+        }
+      ]
+    },
+    {
+      "id": "gekido-advance-kintaro-s-revenge",
+      "content": "roms/Gekido Advance - Kintaro's Revenge (USA).zip",
+      "recording": "recordings/gekido-advance-kintaro-s-revenge.rfr",
+      "goal": "Play Gekido Advance. Use Start to skip logos and A to advance dialogue, releasing between presses. Move right through the village, talk to villagers and fight enemies with A and B.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "right+a",
+        "right+b"
+      ],
+      "decisions": 88,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 4785,
+          "label": "Tetsuo reaches the two villagers beside the large statue."
+        }
+      ]
+    },
+    {
+      "id": "sonic-advance-2",
+      "content": "roms/Sonic Advance 2 (USA) (En,Ja,Fr,De,Es,It).zip",
+      "recording": "recordings/sonic-advance-2.rfr",
+      "goal": "Play Sonic Advance 2. Finish name entry with Start and A. Confirm Sonic with Start, release between presses, then run right and jump to collect rings.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right",
+        "right+a",
+        "right+b"
+      ],
+      "decisions": 96,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 5400,
+          "label": "Sonic curls into a ball in midair against the green hills."
+        }
+      ]
+    },
+    {
+      "id": "super-monkey-ball-jr",
+      "content": "roms/Super Monkey Ball Jr. (USA).zip",
+      "recording": "recordings/super-monkey-ball-jr.rfr",
+      "goal": "Play Super Monkey Ball Jr. Use Start and A with releases to select the first beginner course. Hold Up to accelerate, then steer for bananas and the goal ring.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "up",
+        "left",
+        "right",
+        "down"
+      ],
+      "decisions": 64,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 3240,
+          "label": "The ball approaches the goal ring on the first checkerboard floor."
+        }
+      ]
+    },
+    {
+      "id": "puyo-pop",
+      "content": "roms/Puyo Pop (USA) (En,Ja).zip",
+      "recording": "recordings/puyo-pop.rfr",
+      "goal": "Play Puyo Pop. Press Start and A with releases to enter single player and select the first course. Skip dialogue with Start. Rotate and move falling pairs to match four of one color.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "left",
+        "right",
+        "down"
+      ],
+      "decisions": 72,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 4185,
+          "label": "The left board has two pieces stacked at the bottom while the opponent has red and purple pairs."
+        }
+      ]
+    },
+    {
+      "id": "virtua-tennis",
+      "content": "roms/Virtua Tennis (USA).zip",
+      "recording": "recordings/virtua-tennis.rfr",
+      "goal": "Play Virtua Tennis. Press Start, choose singles, then press and release A to confirm both players and the court. Serve with A and move to return shots.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "left",
+        "right",
+        "up",
+        "down"
+      ],
+      "decisions": 72,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 3915,
+          "label": "The player in green stands at the near baseline opposite the player in red on the Australian court."
+        }
+      ]
+    },
+    {
+      "id": "dragon-ball-z-supersonic-warriors",
+      "content": "roms/Dragon Ball Z - Supersonic Warriors (USA).zip",
+      "recording": "recordings/dragon-ball-z-supersonic-warriors.rfr",
+      "goal": "Play Dragon Ball Z: Supersonic Warriors. Press Start and A with releases to confirm story mode and advance dialogue. Fly toward Vegeta and attack with A and B.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "b",
+        "left",
+        "right",
+        "down",
+        "right+b"
+      ],
+      "decisions": 88,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 4290,
+          "label": "Goku is knocked into the air to the left of Vegeta in the desert."
+        }
+      ]
+    },
+    {
+      "id": "konami-krazy-racers",
+      "content": "roms/Konami Krazy Racers (USA).zip",
+      "recording": "recordings/konami-krazy-racers.rfr",
+      "goal": "Play Konami Krazy Racers. Press Start to finish the name and A to confirm the racer, cup and first track. Release between presses. Hold A to accelerate and steer after the starting lights.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "left+a",
+        "right+a",
+        "right"
+      ],
+      "decisions": 94,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 5104,
+          "label": "The kart leaves the wooden bridge and splashes into the water on the first lap."
+        }
+      ]
+    },
+    {
+      "id": "mr-driller-2",
+      "content": "roms/Mr. Driller 2 (USA).zip",
+      "recording": "recordings/mr-driller-2.rfr",
+      "goal": "Play Mr. Driller 2. Press Start to finish the name, then A with releases to choose Mission Driller and America. Dig down through the blocks and collect air capsules.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "left",
+        "right",
+        "down",
+        "right+a",
+        "down+a"
+      ],
+      "decisions": 88,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 5115,
+          "label": "The driller stands above the blue and green blocks with 86 percent air remaining."
+        }
+      ]
+    },
+    {
+      "id": "iridion-ii",
+      "content": "roms/Iridion II (USA).zip",
+      "recording": "recordings/iridion-ii.rfr",
+      "goal": "Play Iridion II. Confirm a new game and story mode with A, releasing between presses. Skip dialogue with Start. Fire with A and steer around obstacles on the training course.",
+      "choices": [
+        "idle",
+        "start",
+        "a",
+        "right+a",
+        "right+b",
+        "left+a",
+        "up"
+      ],
+      "decisions": 64,
+      "hold": 60,
+      "compare": "video,audio,av",
+      "fast": false,
+      "milestones": [
+        {
+          "frame": 3840,
+          "label": "The ship is at the far right of the blue training grid above a yellow barrier."
+        }
+      ]
     }
   ]
 }

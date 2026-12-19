@@ -63,6 +63,37 @@ fn arm_mul_stops_early_for_sign_extended_multipliers() {
     assert_eq!(elapsed(0x0100_0000), (mul + 3, mla + 3));
 }
 
+#[test]
+fn long_multiply_accumulation_costs_one_more_internal_cycle() {
+    for signed in [0, 1 << 22] {
+        // [U/S]MULL r2,r3,r0,r1; [U/S]MLAL r2,r3,r0,r1
+        let mut gba = rom(&words(&[0xe083_2190 | signed, 0xe0a3_2190 | signed]));
+        gba.cpu.r[0] = 7;
+        gba.cpu.r[1] = 0xffff_fc9a;
+        step(&mut gba, 1);
+        let start = gba.cpu.cycles;
+        step(&mut gba, 1);
+        let product = gba.cpu.cycles;
+        step(&mut gba, 1);
+        assert_eq!(gba.cpu.cycles - product, product - start + 1);
+    }
+}
+
+#[test]
+fn long_multiply_times_the_input_even_when_rs_is_a_destination() {
+    let elapsed = |opcode| {
+        let mut gba = rom(&words(&[opcode]));
+        step(&mut gba, 1);
+        gba.cpu.r[0] = 1;
+        gba.cpu.r[1] = 0x1_0000;
+        let start = gba.cpu.cycles;
+        step(&mut gba, 1);
+        gba.cpu.cycles - start
+    };
+    // SMULL r2,r1,r0,r1 clears r1, but still uses a three-byte multiplier.
+    assert_eq!(elapsed(0xe0c1_2190), elapsed(0xe0c3_2190));
+}
+
 fn flags(gba: &Gba) -> u32 {
     gba.cpu.cpsr & (FLAG_N | FLAG_Z | FLAG_C | FLAG_V)
 }
@@ -391,12 +422,32 @@ fn odd_halfword_load_rotates_into_the_high_byte_but_signed_load_extends() {
 }
 
 #[test]
-fn cartridge_debug_halfword_writes_do_not_pay_rom_read_waits() {
+fn agb_print_control_is_halfword_only_and_write_protected() {
+    let mut gba = rom(&[]);
+    let (sys, cpu) = (&mut gba.sys, &mut gba.cpu);
+    let put = 0x09fe_20fe;
+    let protect = 0x09fe_2ffe;
+    assert_eq!(sys.read16(cpu, put), 0);
+    assert_eq!(sys.read8(cpu, put), 0x7f);
+    assert_eq!(sys.read32(cpu, put - 2), 0x107f_107e);
+    sys.write16(cpu, protect, 0x20);
+    assert_eq!(sys.read16(cpu, protect), 0x20);
+    sys.write16(cpu, put, 3);
+    sys.write16(cpu, protect, 0);
+    sys.write16(cpu, put, 4);
+    assert_eq!(sys.read16(cpu, put), 3);
+}
+
+#[test]
+fn cartridge_byte_and_halfword_stores_do_not_pay_rom_read_waits() {
     let mut gba = rom(&words(&[0xE1A0_0000]));
-    let mut cycles = 0;
-    gba.sys
-        .store16(&mut gba.cpu, 0x09fe_2ffe, 0x20, &mut cycles);
-    assert_eq!(cycles, 1);
+    for address in [0x0800_00c0, 0x09fe_2ffe, 0x0a00_0000, 0x0c00_0000] {
+        let mut cycles = 0;
+        gba.sys.store8(&mut gba.cpu, address, 0x20, &mut cycles);
+        assert_eq!(cycles, 1);
+        gba.sys.store16(&mut gba.cpu, address, 0x20, &mut cycles);
+        assert_eq!(cycles, 2);
+    }
 }
 
 #[test]
@@ -788,6 +839,20 @@ fn iwram_predicated_alu_and_bank_switches_match_steps_through_rom_return() {
         }
         assert_eq!(fast.cpu.active_region, 8);
         assert_eq!(fast.cpu.privilege_mode(), MODE_SYSTEM);
+    }
+}
+
+#[test]
+fn vram_byte_stores_replicate_across_bg_halfwords_but_leave_objects_alone() {
+    let mut gba = rom(&[]);
+    for (mode, end) in [(0, 0x10000), (4, 0x14000)] {
+        gba.sys.set_reg(io::DISPCNT, mode);
+        let address = 0x0600_0000 + end as u32;
+        gba.sys.write8(&mut gba.cpu, address - 2, 0x12);
+        assert_eq!(&gba.sys.mem.vram[end - 2..end], &[0x12; 2]);
+        gba.sys.write8(&mut gba.cpu, address - 1, 0x34);
+        gba.sys.write8(&mut gba.cpu, address, 0x56);
+        assert_eq!(&gba.sys.mem.vram[end - 2..end + 2], &[0x34, 0x34, 0, 0]);
     }
 }
 

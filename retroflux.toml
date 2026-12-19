@@ -21,10 +21,10 @@ replay_memory = ["system", "vram"]
 mode = "gba"
 group = "acceptance"
 plan = "suites/gameplay/acceptance/gba.json"
-workspace = "gameplay/gba"
+workspace = "gameplay/gba-50"
 pins = "suites/gameplay/acceptance/gba.sha256"
 # Frozen routes that write non-erased battery bytes on the reference.
-saves = { minimum_routes = 18 }
+saves = { minimum_routes = 29 }
 
 [suites.tas-gba]
 mode = "gba"

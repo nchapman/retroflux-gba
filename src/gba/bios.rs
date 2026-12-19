@@ -179,9 +179,9 @@ fn service(cpu: &mut Cpu, sys: &mut System, immediate: u8) -> Service {
             Service::Routine(cycles)
         }
         CPU_SET | CPU_FAST_SET => {
-            // A source below WRAM is not copied at all; otherwise the
-            // firmware's copy loop provides the copy and its timing.
-            if cpu.r[0] >> 24 < 2 {
+            // The no-BIOS dispatcher compares the source as a signed address.
+            // Rejected calls pay only the prologue, not the firmware copy loop.
+            if (cpu.r[0] as i32) < BASE_WRAM as i32 {
                 Service::Call
             } else {
                 cpu.raise_swi(sys);
@@ -501,6 +501,19 @@ fn midi_key_2_freq(cpu: &mut Cpu, sys: &mut System) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_services_reject_negative_sources_without_entering_firmware() {
+        for op in [CPU_SET, CPU_FAST_SET] {
+            let mut gba = crate::gba::Gba::new(vec![0; 512]);
+            gba.cpu.r[..3].copy_from_slice(&[0x8300_0000, 0x0300_0100, 8]);
+            let pc = gba.cpu.r[15];
+            let start = gba.cpu.cycles;
+            swi(&mut gba.cpu, &mut gba.sys, op);
+            assert_eq!(gba.cpu.r[15], pc);
+            assert!(gba.cpu.cycles >= start + CALL_CYCLES);
+        }
+    }
 
     #[test]
     fn sqrt_covers_the_whole_range() {

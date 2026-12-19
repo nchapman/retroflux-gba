@@ -74,9 +74,8 @@ fn text(sys: &DisplayMemory<'_>, bg: u32, x: usize, y: usize, span_start: usize)
     })
 }
 
-/// BG2 in mode 1 has a flat byte map, 8-bit texels and a square extent.
-fn affine_index(sys: &DisplayMemory<'_>, sx: i32, sy: i32) -> Option<u8> {
-    let ctrl = sys.reg(0x0c);
+/// Each tiled affine layer has a flat byte map, 8-bit texels and a square extent.
+fn affine_index(sys: &DisplayMemory<'_>, ctrl: u16, sx: i32, sy: i32) -> Option<u8> {
     let side = 128_usize << (ctrl >> 14);
     let x = (sx >> 8) as usize;
     let y = (sy >> 8) as usize;
@@ -96,20 +95,21 @@ fn affine(
     sys: &DisplayMemory<'_>,
     sx: i32,
     sy: i32,
+    bg: usize,
     screen_x: usize,
     phase: &mut usize,
 ) -> Option<Pixel> {
     // Only an in-bounds sample starts a mosaic block, even if its
     // texel is transparent. Retry clipped samples at the next pixel.
-    let Some(index) = affine_index(sys, sx, sy) else {
+    let ctrl = sys.reg(8 + bg as u32 * 2);
+    let Some(index) = affine_index(sys, ctrl, sx, sy) else {
         *phase = screen_x + 1;
         return None;
     };
-    let ctrl = sys.reg(0x0c);
     (index != 0).then(|| Pixel {
         color: half(&sys.mem.palette, usize::from(index) * 2),
-        layer: 4,
-        order: (ctrl & 3) * 8 + 3,
+        layer: 1 << bg,
+        order: (ctrl & 3) * 8 + 1 + bg as u16,
         translucent: false,
     })
 }
@@ -186,20 +186,31 @@ fn effect(sys: &DisplayMemory<'_>, top: Pixel, lower: Pixel, mask: u16) -> u16 {
     for shift in [0, 5, 10] {
         let c = (top.color >> shift) & 31_u16;
         let d = (lower.color >> shift) & 31_u16;
+        // A translucent OBJ forces alpha over the background palette
+        // selected by the window's brightness effect.
         let out = if alpha {
-            ((c * a + d * b) / 16).min(31)
-        } else if mode == 2 {
-            c + (31 - c) * fade / 16
-        } else {
-            if shift == 10 {
-                c - c * fade / 16
+            let d = if mode >= 2 && ctrl & lower.layer != 0 && mask & 32 != 0 {
+                brightness(d, mode, fade, shift)
             } else {
-                c * (16 - fade) / 16
-            }
+                d
+            };
+            ((c * a + d * b) / 16).min(31)
+        } else {
+            brightness(c, mode, fade, shift)
         };
         result |= out << shift;
     }
     result
+}
+
+fn brightness(c: u16, mode: u16, fade: u16, shift: u16) -> u16 {
+    if mode == 2 {
+        c + (31 - c) * fade / 16
+    } else if shift == 10 {
+        c - c * fade / 16
+    } else {
+        c * (16 - fade) / 16
+    }
 }
 
 /// Keep OBJ indices until composition, since most may be occluded.
@@ -306,8 +317,16 @@ fn object_lines(object: &[u8; 8]) -> impl Iterator<Item = usize> {
         0
     } else {
         let b = half(object, 2);
-        let (_, h) = SIZES[usize::from(a >> 14)][usize::from(b >> 14)];
-        h << usize::from(a & 0x200 != 0)
+        let (w, h) = SIZES[usize::from(a >> 14)][usize::from(b >> 14)];
+        let double = usize::from(a & 0x200 != 0);
+        let x = usize::from(b & 511);
+        // The scanline budget excludes objects starting at the right edge,
+        // but includes a wrapped box ending exactly at the left edge.
+        if x >= WIDTH && x + (w << double) < 512 {
+            0
+        } else {
+            h << double
+        }
     };
     (start..start + height).map(|line| line & 255)
 }
@@ -326,7 +345,9 @@ fn objects(
     }
     let mut translucent = false;
     let mut visible = objects.covering(&sys.mem.oam, y);
-    while visible != 0 {
+    // HBlank interval free reserves the last 256 OBJ cycles for CPU access.
+    let mut budget: usize = if display & 32 == 0 { 1210 } else { 954 };
+    while visible != 0 && budget != 0 {
         // Consume in OAM order to preserve ties and transparent promotions.
         let index = visible.trailing_zeros() as usize;
         visible &= visible - 1;
@@ -340,11 +361,22 @@ fn objects(
         let transform = (a & 0x100 != 0).then(|| matrix(&sys.mem.oam, b));
         let double = usize::from(a & 0x200 != 0);
         let (width, height) = (w << double, h << double);
+        let cost = if transform.is_some() {
+            10 + width * 2
+        } else {
+            width
+        };
+        budget = budget.saturating_sub(cost);
         let line = y.wrapping_sub(usize::from(a & 255)) & 255;
         let wide = a & 0x2000 != 0;
         let units = if wide { 2 } else { 1 };
         let stride = if display & 64 != 0 { w / 8 * units } else { 32 };
-        let base = usize::from(c & 1023) & !(units - 1);
+        let base = usize::from(c & 1023);
+        let base = if display & 64 == 0 {
+            base & !(units - 1)
+        } else {
+            base
+        };
         if display & 7 >= 3 && base < 512 {
             continue;
         }
@@ -397,7 +429,7 @@ fn objects(
                 )
             };
             let tile = (base + line / 8 * stride + col / 8 * units) & 1023;
-            let at = 0x10000 + tile * 32 + line % 8 * 4 * units;
+            let at = 0x10000 + (tile * 32 + line % 8 * 4 * units) % 0x8000;
             let index = tile_index(&sys.mem.vram, at, col % 8, wide, usize::from(c >> 12));
             attr.draw(dst, index as u8);
         }
@@ -465,10 +497,27 @@ impl Renderer {
         let backgrounds = match mode {
             0 => 0..4,
             1 => 0..3,
+            2 => 2..4,
             3..=5 => 2..3,
             _ => 0..0,
         };
-        let mut affine_phase = 0;
+        let reference = |addr| {
+            let bits = i32::from(sys.reg(addr)) | (i32::from(sys.reg(addr + 2)) << 16);
+            (bits << 4) >> 4
+        };
+        let step = |addr| i32::from(sys.reg(addr) as i16);
+        let transforms = [
+            (self.sx, self.sy, self.dx, self.dy, self.dmx, self.dmy),
+            (
+                reference(0x38) + self.bg3_offset[0],
+                reference(0x3c) + self.bg3_offset[1],
+                step(0x30),
+                step(0x34),
+                step(0x32),
+                step(0x36),
+            ),
+        ];
+        let mut phases = [0; 2];
         let mut region = 0;
         let mut span_start = 0;
         for (x, out) in self.row.iter_mut().enumerate() {
@@ -477,7 +526,7 @@ impl Renderer {
             if region != window_id {
                 region = window_id;
                 span_start = x;
-                affine_phase = 0;
+                phases = [0; 2];
             }
             let mut top = sprite
                 .pixel(&sys.mem.palette)
@@ -488,21 +537,23 @@ impl Renderer {
                 if mask & (1 << bg) == 0 || self.enabled[bg] != ENABLED_MAX {
                     continue;
                 }
-                let pixel = if mode != 0 && bg == 2 {
-                    let ctrl = sys.reg(0x0c);
+                let pixel = if mode != 0 && bg >= 2 {
+                    let ctrl = sys.reg(8 + bg as u32 * 2);
+                    let affine_phase = phases[bg - 2];
                     let (col, line) = block_origin(sys, ctrl, x - affine_phase, y);
                     // The pinned affine tile path skips horizontal repetition
                     // at width two; vertical mosaic still advances in blocks.
-                    let col = if mode == 1 && sys.reg(0x4c) & 15 == 1 {
+                    let col = if mode <= 2 && sys.reg(0x4c) & 15 == 1 {
                         x
                     } else {
                         col + affine_phase
                     };
                     let rewind = (y - line) as i32;
-                    let sx = self.sx + self.dx * col as i32 - self.dmx * rewind;
-                    let sy = self.sy + self.dy * col as i32 - self.dmy * rewind;
-                    if mode == 1 {
-                        affine(sys, sx, sy, x, &mut affine_phase)
+                    let (sx, sy, dx, dy, dmx, dmy) = transforms[bg - 2];
+                    let sx = sx + dx * col as i32 - dmx * rewind;
+                    let sy = sy + dy * col as i32 - dmy * rewind;
+                    if mode <= 2 {
+                        affine(sys, sx, sy, bg, x, &mut phases[bg - 2])
                     } else {
                         bitmap(sys, mode, sx, sy)
                     }
@@ -527,6 +578,97 @@ impl Renderer {
 mod tests {
     use super::*;
     use crate::gba::System;
+
+    #[test]
+    fn object_starting_after_the_last_scanline_cycle_is_dropped() {
+        let mut sys = System::new(Vec::new());
+        sys.set_reg(0, 0x1000);
+        // Eight 64-wide affine boxes, one 32-wide affine and one regular
+        // 32-wide object use exactly 8 * 138 + 74 + 32 = 1210 cycles.
+        let objects = sys.mem.oam.as_chunks_mut::<8>().0;
+        for obj in &mut objects[..8] {
+            obj[1] = 3;
+            obj[3] = 0x80;
+        }
+        objects[8][1] = 1;
+        objects[8][3] = 0x80;
+        objects[9][3] = 0x80;
+        objects[10][4] = 1;
+        sys.mem.vram[0x10020] = 1;
+        let mut r = Renderer::new();
+        r.compose_line(&sys.display_memory(), 0, 0);
+        assert_eq!(r.sprites[0].index, 0);
+        sys.mem.oam[9 * 8 + 3] = 0x40;
+        r.compose_line(&sys.display_memory(), 0, 0);
+        assert_eq!(r.sprites[0].index, 1);
+    }
+
+    #[test]
+    fn mode_two_composes_independently_transformed_backgrounds() {
+        let mut sys = System::new(Vec::new());
+        sys.set_reg(0, 0x0c02);
+        sys.set_reg(0x0c, 0x100);
+        sys.set_reg(0x0e, 0x205);
+        sys.set_reg(io::BG3PA, 0xff00);
+        sys.set_reg(0x38, 0x200);
+        sys.mem.vram[0] = 1;
+        sys.mem.vram[0x4001] = 2;
+        sys.mem.vram[0x4002] = 2;
+        sys.mem.palette[2] = 7;
+        sys.mem.palette[4] = 9;
+        let mut r = Renderer::new();
+        r.enabled.fill(ENABLED_MAX);
+        r.compose_line(&sys.display_memory(), 0, 2);
+        assert_eq!(r.row[..3], [color565(7), color565(9), 0]);
+
+        // A BG2 reference reload must not reset BG3's line displacement.
+        sys.set_reg(io::BG3PD, 256);
+        sys.mem.vram[0x4009] = 1;
+        r.advance_line(&sys.display_memory(), 2);
+        r.write_register(0x2c, 0);
+        r.compose_line(&sys.display_memory(), 1, 2);
+        assert_eq!(r.row[1], color565(7));
+        r.write_register(0x3c, 0);
+        r.compose_line(&sys.display_memory(), 2, 2);
+        assert_eq!(r.row[1], color565(9));
+    }
+
+    #[test]
+    fn wide_object_keeps_odd_tile_base_only_in_linear_mapping() {
+        let mut sys = System::new(Vec::new());
+        sys.mem.oam[1] = 0x20;
+        sys.mem.oam[4] = 1;
+        sys.mem.vram[0x10000] = 1;
+        sys.mem.vram[0x10020] = 2;
+        let mut r = Renderer::new();
+        for (display, index) in [(0x1000, 1), (0x1040, 2)] {
+            sys.set_reg(0, display);
+            r.compose_line(&sys.display_memory(), 0, 0);
+            assert_eq!(r.sprites[0].index, index);
+        }
+    }
+
+    #[test]
+    fn translucent_object_blends_over_faded_background() {
+        let mut sys = System::new(Vec::new());
+        sys.set_reg(0x50, 0x01c1);
+        sys.set_reg(0x52, 0x0808);
+        sys.set_reg(0x54, 8);
+        let top = Pixel {
+            color: 8,
+            layer: OBJ,
+            order: 0,
+            translucent: true,
+        };
+        let lower = Pixel {
+            color: 16,
+            layer: 1,
+            order: 1,
+            translucent: false,
+        };
+        assert_eq!(effect(&sys.display_memory(), top, lower, 32), 8);
+        assert_eq!(effect(&sys.display_memory(), top, lower, 0), 12);
+    }
 
     #[test]
     fn tiled_rows_match_scalar_composition_across_scroll_windows_and_blends() {
@@ -694,6 +836,42 @@ mod tests {
         oam[1017] = 2; // disabled, not double size
         assert_eq!(rows.covering(&oam, 7), u128::MAX >> 1);
         assert_eq!(rows.covering(&oam, 11), 0);
+    }
+
+    #[test]
+    fn transparent_affine_objects_consume_scanline_time() {
+        let mut sys = System::new(Vec::new());
+        sys.mem.vram[0x10020] = 1;
+        // Each transparent 64-wide affine OBJ costs 10 + 2*64 cycles.
+        for (count, hblank_free, x, drawn) in [
+            (6, true, 0, true),
+            (7, true, 0, false),
+            (7, false, 0, true),
+            (9, false, 0, false),
+            // Even one visible column costs the full width, but an OBJ
+            // starting past the last column does not enter the scanline.
+            (9, false, 239, false),
+            (9, false, 240, true),
+            // The left edge includes an OBJ ending exactly at x=0.
+            (9, false, 512 - 64, false),
+        ] {
+            sys.set_reg(0, 0x1000 | (u16::from(hblank_free) << 5));
+            for obj in sys.mem.oam.as_chunks_mut::<8>().0.iter_mut().take(count) {
+                obj[..6].copy_from_slice(&[0, 1, 0, 0xc0, 0, 0]);
+            }
+            let attr1: u16 = 0xc000 | x;
+            let offset = (count - 1) * 8 + 2;
+            sys.mem.oam[offset..offset + 2].copy_from_slice(&attr1.to_le_bytes());
+            sys.mem.oam[count * 8..count * 8 + 6].copy_from_slice(&[0, 0, 0, 0, 1, 0]);
+            let mut row = [Sprite::default(); WIDTH];
+            objects(
+                &sys.display_memory(),
+                0,
+                &mut row,
+                &mut ObjectRows::default(),
+            );
+            assert_eq!(row[0].index != 0, drawn);
+        }
     }
 
     #[test]

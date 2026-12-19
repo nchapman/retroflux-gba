@@ -131,6 +131,14 @@ fn timer_overflow_phase_matches_the_reference() {
 }
 
 #[test]
+fn changing_resolution_reuses_earlier_dac_slots_like_the_reference() {
+    assert_eq!(
+        audio_digest("dacslots"),
+        "7d441f1b4bdb9857b92fb732c451d5417bf36001b46e6ebe5ea6213fab51640b"
+    );
+}
+
+#[test]
 fn square_wave_matches_the_reference() {
     assert_eq!(
         audio_digest("square"),

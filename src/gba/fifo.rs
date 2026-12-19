@@ -217,6 +217,10 @@ mod tests {
         sys.write32(&mut cpu, 0x0400_00C8, 0x0300_0000);
         sys.write32(&mut cpu, 0x0400_00CC, B);
         sys.write32(&mut cpu, 0x0400_00D0, 0xF200_0001);
+        assert_eq!(sys.read16(&cpu, 0x0400_00D2), 0xF640);
+        // Rewriting CNT_H while enabled must not let destination reload
+        // walk the four words across adjacent I/O registers.
+        sys.write16(&mut cpu, 0x0400_00D2, 0xF660);
         sys.write16(&mut cpu, CONTROL, 0x5000);
         sys.timer_tick(1, 0);
         assert_eq!(sys.dma.active, None);
@@ -227,7 +231,7 @@ mod tests {
         assert_eq!(sys.dma.active, Some(2));
         assert_eq!(sys.timeline.until(Event::Dma, 0), Some(-2));
         assert_eq!(sys.dma.channel[2].next_count, 4);
-        assert_eq!(sys.read16(&cpu, 0x0400_00D2), 0xF640);
+        assert_eq!(sys.read16(&cpu, 0x0400_00D2), 0xF660);
         for _ in 0..5 {
             let delay = sys.timeline.until(Event::Dma, 0).unwrap();
             sys.timeline.advance(delay.max(0));

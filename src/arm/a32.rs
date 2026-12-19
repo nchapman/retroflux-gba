@@ -427,6 +427,7 @@ fn multiply_long(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64)
     let signed = opcode & 0x0040_0000 != 0;
     let accumulate = opcode & 0x0020_0000 != 0;
     if rd_hi != PC && rd != PC {
+        let wait = multiply_wait(cpu.r[rs], signed) + 1 + i64::from(accumulate);
         let product: u64 = if signed {
             (i64::from(cpu.r[rm] as i32) * i64::from(cpu.r[rs] as i32)) as u64
         } else {
@@ -448,7 +449,7 @@ fn multiply_long(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64)
             set_nz(cpu, cpu.r[rd] | cpu.r[rd_hi]);
             cpu.cpsr = cpu.cpsr & !(1 << 31) | cpu.r[rd_hi] & 0x8000_0000;
         }
-        *cycles += multiply_stall(sys, cpu, multiply_wait(cpu.r[rs], signed) + 1);
+        *cycles += multiply_stall(sys, cpu, wait);
     }
     *cycles += region_adjust(sys, cpu);
 }

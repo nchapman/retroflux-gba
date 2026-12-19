@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 mod tests;
 
 const MAGIC: &[u8; 4] = b"RFGA";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 const HASH: usize = 32;
 const HEADER: usize = MAGIC.len() + u16::SIZE + HASH;
 
@@ -167,7 +167,9 @@ record!(Memory {
     oam,
     wait,
     prefetch,
-    save
+    save,
+    print_control,
+    print_protect
 });
 record!(crate::memory::WaitStates {
     nonseq16,
@@ -179,8 +181,7 @@ record!(gba::timers::Timer { reload, flags, last_event } check |t| t.flags & !0x
 record!(gba::timers::Timers { timer });
 record!(gba::dma::Channel { source, dest, count, reg, next_source, next_dest, next_count, when }
     check |c| (1..=0x1_0000).contains(&c.count) && (c.next_count <= 0x1_0000 || c.next_count == 0x8000_0000)
-    && c.source < 0x1000_0000 && c.dest < 0x1000_0000 && (0..=i64::MAX / 2).contains(&c.when)
-    && (c.next_count == 0 || (c.next_source < 0x1000_0000 && c.next_dest < 0x1000_0000)));
+    && c.source < 0x1000_0000 && c.dest < 0x1000_0000 && (0..=i64::MAX / 2).contains(&c.when));
 record!(gba::dma::Dma { channel, active, transfer_register } check |d| d.active.is_none_or(|i| i < 4 && d.channel[i].next_count != 0));
 
 fn valid_devices(sys: &gba::System) -> bool {

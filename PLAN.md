@@ -2,10 +2,8 @@
 
 Build a deterministic Rust Game Boy Advance. Target the [pinned mGBA build](retroflux.toml)
 with external BIOS use disabled and no frame skipping. Start with one reviewed
-power-on route, Sonic Advance, then match all **29 frozen games (71,040
-frames)**. Expanding to 50 is follow-up work, not a prerequisite for starting.
-The starter bar and tone exercise the SDK only. A reference self-match is not
-candidate parity.
+power-on route, Sonic Advance, then match all **50 frozen games (148,680
+frames)**. A reference self-match is not candidate parity.
 
 ## Boundaries
 
@@ -56,7 +54,7 @@ libretro → SDK adapter ─────┴─ Machine: power, reset, frame step
 ## What the oracle changes
 
 These are constraints of the pinned [mGBA 0.10.5 libretro build](suites/gameplay/README.md),
-not claims about every GBA. All 29 lock entries share one effective option
+not claims about every GBA. All 50 lock entries share one effective option
 map. External BIOS, frameskip, Game Boy Player forcing and the audio low-pass
 filter are off. Idle optimization is `Remove Known`. Don't start by adding a
 loop skipper: first reproduce the visible behavior with ordinary execution.
@@ -76,10 +74,10 @@ stereo frame counts: 80 on step 1, 545 on steps 2–8, 546 on steps 9–10 and
 exact samples. These are regression observations, not a hard-coded schedule.
 
 **Game Pak coverage.** The frozen images span 4, 8 and 16 MiB. An inventory of
-embedded save-library markers found 18 EEPROM, 3 SRAM, 2 Flash (including
-Sonic Advance) and 6 without a recognized marker. These are leads, not device
-verdicts. Confirm with transactions and independent synthetic fixtures; no
-marker does not imply no backup storage.
+word-aligned save-library markers found 26 EEPROM-only, 7 SRAM-only,
+5 Flash-only, one with all three and 11 without a recognized marker.
+These are leads, not device verdicts. Confirm with transactions and
+independent synthetic fixtures; no marker does not imply no backup storage.
 
 ## Implementation order
 
@@ -96,7 +94,7 @@ marker does not imply no backup storage.
    checkpoint at 1,620 and the endpoint at 1,920. Add tile, sprite, blending,
    sound and cartridge behavior against specific failing tests. Don't wait
    for a complete instruction set or every graphics mode to start comparing.
-4. **Broaden coverage.** Run the fast set after each fix, then all 29. Group
+4. **Broaden coverage.** Run the fast set after each fix, then all 50. Group
    failures by the earliest observable disagreement. Add reset and restore
    tests at pending DMA, IRQ and audio boundaries before optimizing.
 
@@ -125,12 +123,12 @@ mise run lab -- --local retroflux.local.toml suite transitions --suite gba
 mise run lab -- --local retroflux.local.toml suite saves --suite gba
 ```
 
-- **Transitions:** require all 29 routes to match the reference for 60
+- **Transitions:** require all 50 routes to match the reference for 60
   steps after reset and replay exactly for 60 steps from a midpoint
   snapshot. Replay compares the candidate against itself, including EWRAM
   and VRAM; it does not load reference states.
 - **Saves:** discover the first live change rather than assuming a midpoint
-  write. Require at least 18 routes to demonstrate no battery rollback on
+  write. Require at least 29 routes to demonstrate no battery rollback on
   state load, cold transfer to a fresh session and exact full-context replay
   including save bytes. Unchanged routes are skips, not passes.
 
@@ -140,6 +138,15 @@ Machine state includes the protocol and any in-flight response, not the
 battery image. For rewind, restore the matching battery first, then the
 machine snapshot. Cold transfer checks the host boundary, not disk I/O or
 in-game menu progress.
+
+For unmarked cartridges, ordinary write-first SRAM still works. A sparse,
+full-byte test ramp written to blank storage and immediately read back in
+the same frame is treated as a probe for absent storage. This is a heuristic,
+not a board database. It never applies to pre-existing non-erased saves.
+
+Reset preserves VRAM and DAC history, unlike a fresh power-on. Snapshot
+format v2 adds affine BG3 state, cartridge debug registers and the pending
+DAC mixer slots. Earlier snapshots are rejected; battery files are separate.
 
 **Done for the declared scope:** every frozen case matches from cold load to
 its expected endpoint on video, audio, AV and shutdown with no blockers.

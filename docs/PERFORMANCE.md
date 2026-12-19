@@ -21,7 +21,7 @@ mise run lab -- suite bench "$lock" --reference "$reference" \
 ```
 
 Check `lock_checksum` and both `core_blake3` entries against the verification
-report. Use all 29 cases from frame 1 through their endpoints (71,040 frames).
+report. Use all 50 cases from frame 1 through their endpoints (148,680 frames).
 Compare aggregate elapsed time, not the arithmetic mean of per-game FPS.
 Rank cases by candidate minus reference `elapsed_ns` to find the most time to
 recover. For profiling, select one `--case` at a time and use its
@@ -42,4 +42,4 @@ still run from power-on. Recheck the full suite after a change.
   DMA element that runs across a deadline.
 
 Reset, persistence and state restore are separate from power-on parity. Check
-those with `mise run lab -- --local retroflux.local.toml suite transitions --suite gba`.
+those with both [lifecycle gates](../PLAN.md#lifecycle-gates).

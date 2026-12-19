@@ -24,8 +24,10 @@ frameskip 1 changed pixel (0,0) at frame 2. Neither test establishes game parity
 
 ## Baseline
 
-The [GBA acceptance plan](acceptance/gba.json) has 29 reviewed AI routes
-(71,040 frames). All matched mGBA against itself, not the candidate.
+The [GBA acceptance plan](acceptance/gba.json) has 50 reviewed AI routes
+(148,680 frames). The expanded lock retains all 29 original entries unchanged
+and adds 21 routes. All 50 matched mGBA against itself. This self-check is
+separate from candidate verification.
 Lab's power-on previews replaced divergent checkpoint previews where needed.
 Some routes continued an earlier AI recording with `playtest --prefix-input`.
 The [presets](presets/gba.json) describe new trials, not a way to recover the
@@ -53,6 +55,8 @@ locks and reports under `.retroflux/`; publish only plans, presets and pins.
 mise run lab -- suite list
 mise run lab -- --local retroflux.local.toml doctor
 mise run lab -- --local retroflux.local.toml verify
+mise run lab -- --local retroflux.local.toml suite transitions --suite gba
+mise run lab -- --local retroflux.local.toml suite saves --suite gba
 ```
 
 `doctor` checks artifacts without executing the cores. `verify` tests the

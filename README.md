@@ -1,11 +1,13 @@
 # retroflux-gba
 
-The candidate is still a synthetic bar and tone. The pinned mGBA baseline
-covers 29 games. Start with [the architecture plan](PLAN.md) and
-[roadmap](ROADMAP.md); the first candidate target is Sonic Advance.
-`src/machine.rs` owns deterministic state, `src/lib.rs` adapts it to the
+A Rust Game Boy Advance emulator tested against a pinned mGBA build on
+50 frozen gameplay routes (148,680 frames). See the [architecture plan](PLAN.md)
+and [roadmap](ROADMAP.md) for scope and verification.
+
+`src/gba/mod.rs` owns the machine, `src/lib.rs` adapts it to the
 [Retroflux SDK](https://github.com/nchapman/retroflux/blob/e80aacb6fea08b72042d3a9702f03b9db8f9b959/CORE_SDK.md),
-and `libretro/` exports the same implementation. No ROM or reference required.
+and `libretro/` exports the same implementation. The checks below need no
+game ROMs or reference core.
 
 Install mise and a C compiler/linker (on Linux also install `pkg-config`,
 `libasound2-dev` and `libudev-dev`). Review `mise.toml`, then run:
@@ -21,7 +23,6 @@ builds the pinned release with Cargo and caches it across projects. No global
 install or sibling checkout is needed. For a trusted development build, set
 `RETROFLUX_LAB` to its executable path.
 
-The first check resolves dependencies. Commit the resulting `Cargo.lock`.
 `mise run lint:complexity` and `mise run lint:strict` are advisory reviews.
 With the Retroflux frontend on PATH, try the debug build (Linux: use `.so`):
 

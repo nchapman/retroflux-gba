@@ -111,6 +111,8 @@ pub struct Renderer {
     pub dy: i32,
     /// Vertical step per line (BG2PD).
     pub dmy: i32,
+    // BG3 displacement accumulated since each reference register was loaded.
+    bg3_offset: [i32; 2],
     /// Enable counters per background: 0 off, 4 on, 1..3 being enabled one
     /// step per drawn line, negative being disabled early. A layer enabled
     /// mid-frame in a bitmap mode only draws two lines later.
@@ -129,9 +131,10 @@ pub struct Renderer {
 crate::state::record!(Video { vcount, hblank_next, frame_done, should_stall, frame_counter, output, renderer }
     check |v| v.vcount < VERTICAL_TOTAL);
 crate::state::record!(Renderer {
-    sx, sy, refx, refy, dx, dmx, dy, dmy, enabled, next_y, nonzero_registers, reset_rows,
+    sx, sy, refx, refy, dx, dmx, dy, dmy, bg3_offset, enabled, next_y, nonzero_registers, reset_rows,
 } check |r| r.next_y < super::HEIGHT && r.enabled.iter().all(|n| (-4..=ENABLED_MAX).contains(n))
     && [r.dx, r.dmx, r.dy, r.dmy].iter().all(|n| i16::try_from(*n).is_ok())
+    && r.bg3_offset.iter().all(|n| n.unsigned_abs() < 1 << 24)
     && [r.sx, r.sy, r.refx, r.refy].iter().all(|n| n.unsigned_abs() < 1 << 29));
 
 impl Video {
@@ -244,7 +247,7 @@ impl Video {
             self.output[start..start + super::WIDTH].copy_from_slice(&renderer.row);
         }
         if dispcnt & 0x80 == 0 {
-            renderer.advance_line(mode);
+            renderer.advance_line(sys, mode);
         }
     }
 }
@@ -286,6 +289,7 @@ impl Renderer {
             dmx: 0,
             dy: 0,
             dmy: 256,
+            bg3_offset: [0; 2],
             enabled: [0; 4],
             next_y: 0,
             nonzero_registers: 0,
@@ -300,6 +304,7 @@ impl Renderer {
         self.next_y = 0;
         self.sx = self.refx;
         self.sy = self.refy;
+        self.bg3_offset = [0; 2];
         for enabled in &mut self.enabled {
             if *enabled > 0 {
                 *enabled = ENABLED_MAX;
@@ -338,6 +343,10 @@ impl Renderer {
             }
             io::BG2PD => {
                 self.dmy = i32::from(value as i16);
+                value
+            }
+            0x038..=0x03F => {
+                self.bg3_offset[usize::from(address >= 0x03c)] = 0;
                 value
             }
             0x028..=0x02F => {
@@ -422,7 +431,11 @@ impl Renderer {
 
     // Reusing the previous pixels must not freeze the affine reference
     // point or the background enable pipeline.
-    fn advance_line(&mut self, mode: u16) {
+    fn advance_line(&mut self, sys: &DisplayMemory<'_>, mode: u16) {
+        if mode == 2 && self.enabled[3] == ENABLED_MAX {
+            self.bg3_offset[0] += i32::from(sys.reg(0x32) as i16);
+            self.bg3_offset[1] += i32::from(sys.reg(io::BG3PD) as i16);
+        }
         if mode != 0 && self.enabled[2] == ENABLED_MAX {
             self.sx += self.dmx;
             self.sy += self.dmy;

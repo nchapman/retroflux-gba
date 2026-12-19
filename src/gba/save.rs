@@ -7,6 +7,9 @@ pub struct Save {
     // Frame-local mirror of the host buffer, never part of a snapshot.
     data: Vec<u8>,
     device: Device,
+    // Only eligible between a first write to blank storage and the first
+    // read or frame boundary. Never reinterpret imported battery bytes.
+    testing_bus: bool,
     eeprom: Eeprom,
     phase: Phase,
     identify: bool,
@@ -42,7 +45,16 @@ macro_rules! protocol {
     };
 }
 
-protocol!(Device { Unknown = 0, Sram = 1, Eeprom = 2, Flash = 3, Flash1M = 4 });
+protocol!(Device {
+    Unknown = 0, Sram = 1, Eeprom = 2, Flash = 3, Flash1M = 4,
+    Unmarked = 5, RomOnly = 6,
+});
+
+impl Device {
+    fn undecided(self) -> bool {
+        matches!(self, Self::Unknown | Self::Unmarked)
+    }
+}
 protocol!(Phase {
     Idle = 0, Unlock = 1, Command = 2, Program = 3, Bank = 4, Erase = 5,
     EraseUnlock = 6, EraseCommand = 7,
@@ -67,7 +79,62 @@ const PROGRAM_CYCLES: i64 = 650;
 const SECTOR_ERASE_CYCLES: i64 = 30_000;
 const BUSY: u8 = 0x5F;
 
+// Some ROM-only boards are probed by writing a strided test pattern,
+// then reading it back from the start. Require a complete byte ramp at
+// nonadjacent addresses, not just the absence of an SDK signature.
+fn parallel_bus_test(data: &[u8], start: usize) -> bool {
+    if data[..start].iter().any(|&b| b != 0xff) {
+        return false;
+    }
+    let tail = &data[start..];
+    let Some(stride) = tail.iter().skip(1).position(|&b| b != 0xff).map(|n| n + 1) else {
+        return false;
+    };
+    let step = tail[stride].wrapping_sub(tail[0]);
+    let end = tail.iter().rposition(|&b| b != 0xff).unwrap_or(0);
+    stride > 1
+        && step & 1 != 0
+        && end >= 255 * stride
+        && tail[..=end].chunks(stride).enumerate().all(|(i, group)| {
+            group[0] == tail[0].wrapping_add(step.wrapping_mul(i as u8))
+                && group[1..].iter().all(|&b| b == 0xff)
+        })
+}
+
 impl Save {
+    // Word-aligned SDK library signatures can identify the chip before
+    // bus traffic: stray parallel writes can precede the first serial packet,
+    // and software can query the Flash ID before switching banks.
+    pub(super) fn detect_backup(&mut self, rom: &[u8]) {
+        let mut marked = false;
+        for offset in (0..rom.len()).step_by(4) {
+            if !matches!(rom[offset], b'E' | b'F' | b'S') {
+                continue;
+            }
+            let tag = &rom[offset..];
+            let has_version = |prefix: &[u8]| {
+                tag.strip_prefix(prefix)
+                    .and_then(|s| s.get(..3))
+                    .is_some_and(|v| v.iter().all(u8::is_ascii_digit))
+            };
+            if has_version(b"FLASH1M_V") {
+                self.select(Device::Flash1M);
+                return;
+            }
+            if has_version(b"EEPROM_V") {
+                self.select(Device::Eeprom);
+                return;
+            }
+            marked |= has_version(b"SRAM_V")
+                || has_version(b"SRAM_F_V")
+                || has_version(b"FLASH_V")
+                || has_version(b"FLASH512_V");
+        }
+        if !marked {
+            self.device = Device::Unmarked;
+        }
+    }
+
     pub(crate) fn inherit_data(&mut self, live: &mut Self) {
         self.data = std::mem::take(&mut live.data);
         if self.device != Device::Unknown && self.data.is_empty() {
@@ -99,8 +166,13 @@ impl Save {
         }
     }
 
+    pub(super) fn finish_frame(&mut self) {
+        self.testing_bus = false;
+    }
+
     /// Return to array reads on bank zero without erasing stored bytes.
     pub fn reset(&mut self) {
+        self.testing_bus = false;
         self.eeprom = Eeprom::default();
         self.phase = Phase::Idle;
         self.identify = false;
@@ -111,14 +183,21 @@ impl Save {
 
     /// Read a byte from the selected bank or the identification registers.
     pub fn read(&mut self, address: u32, now: i64) -> u8 {
+        let offset = address as u16 as usize;
+        if std::mem::take(&mut self.testing_bus) && parallel_bus_test(&self.data, offset) {
+            self.device = Device::RomOnly;
+            self.data.fill(0xff);
+        }
         // A parallel read before the Flash unlock sequence identifies SRAM.
-        if self.device == Device::Unknown {
+        if self.device == Device::RomOnly {
+            return 0xff;
+        }
+        if self.device.undecided() {
             self.select(Device::Sram);
         }
         if self.device == Device::Eeprom {
             return 0;
         }
-        let offset = address as u16 as usize;
         if self.identify && offset < 2 {
             let id = if self.device == Device::Flash1M {
                 0x1362_u16
@@ -139,15 +218,17 @@ impl Save {
     /// Write an SRAM byte or advance the Flash command sequence.
     pub fn write(&mut self, address: u32, value: u8, now: i64) {
         let offset = address as u16 as usize;
-        if self.device == Device::Eeprom {
-            return;
-        }
-        if self.device == Device::Unknown {
-            self.select(if (offset, value) == (0x5555, 0xAA) {
-                Device::Flash
+        if self.device.undecided() {
+            if (offset, value) == (0x5555, 0xAA) {
+                self.select(Device::Flash);
             } else {
-                Device::Sram
-            });
+                self.testing_bus =
+                    self.device == Device::Unmarked && self.data.iter().all(|&b| b == 0xff);
+                self.select(Device::Sram);
+            }
+        }
+        if matches!(self.device, Device::Eeprom | Device::RomOnly) {
+            return;
         }
         if self.device == Device::Sram {
             self.data[offset] = value;
@@ -226,7 +307,7 @@ impl Save {
             17 | 81 => 1024,
             _ => return,
         };
-        if !matches!(self.device, Device::Unknown | Device::Eeprom) {
+        if !self.device.undecided() && self.device != Device::Eeprom {
             return;
         }
         let chip = &mut self.eeprom;
@@ -244,7 +325,7 @@ impl Save {
         if !matches!((opcode, write), (0b10, true) | (0b11, false)) {
             return;
         }
-        if self.device == Device::Unknown {
+        if self.device.undecided() {
             self.select(Device::Eeprom);
         }
         let chip = &mut self.eeprom;
@@ -310,6 +391,100 @@ mod tests {
             .unwrap();
         restored.import(battery);
         restored
+    }
+
+    fn unmarked_cartridge() -> Vec<u8> {
+        vec![0; 0x100]
+    }
+
+    fn write_test_pattern(save: &mut Save, stride: u32) {
+        for i in 0..256 {
+            save.write(0x1200 + stride * i, (17 * i + 3) as u8, 0);
+        }
+    }
+
+    #[test]
+    fn frame_boundary_commits_writes_before_the_host_can_take_a_snapshot() {
+        let mut gba = crate::gba::Gba::new(unmarked_cartridge());
+        write_test_pattern(&mut gba.sys.mem.save, 2);
+        gba.run_frame();
+        let save = &mut gba.sys.mem.save;
+        let battery = vec![Cell::new(0xff); BATTERY_BYTES];
+        save.export(&battery);
+        let mut restored = round_trip(save, &battery);
+        assert_eq!(save.read(0x1200, 1), 3);
+        assert_eq!(restored.read(0x1200, 1), 3);
+    }
+
+    #[test]
+    fn blind_parallel_probe_does_not_create_a_battery_on_a_rom_only_board() {
+        let mut gba = crate::gba::Gba::new(unmarked_cartridge());
+        for stride in [2, 5] {
+            let save = &mut gba.sys.mem.save;
+            write_test_pattern(save, stride);
+            assert_eq!(save.read(0x1200, 1), 0xff);
+            assert!(save.data.iter().all(|&b| b == 0xff));
+            gba.reset();
+        }
+    }
+
+    #[test]
+    fn unmarked_write_first_sram_keeps_ordinary_data() {
+        let mut gba = crate::gba::Gba::new(unmarked_cartridge());
+        let save = &mut gba.sys.mem.save;
+        save.write(0x1200, 0x45, 0);
+        assert_eq!(save.read(0x1200, 1), 0x45);
+    }
+
+    #[test]
+    fn unmarked_cartridges_can_still_identify_storage_on_the_bus() {
+        let mut gba = crate::gba::Gba::new(unmarked_cartridge());
+        let save = &mut gba.sys.mem.save;
+        assert_eq!(save.read(0, 0), 0xff);
+        save.write(1, 42, 1);
+        assert_eq!(save.read(1, 2), 42);
+
+        let mut gba = crate::gba::Gba::new(unmarked_cartridge());
+        let save = &mut gba.sys.mem.save;
+        save.write(0x5555, 0xaa, 0);
+        save.write(0x2aaa, 0x55, 0);
+        save.write(0x5555, 0x90, 0);
+        assert_eq!(save.read(0, 1), 0x32);
+    }
+
+    #[test]
+    fn sram_tags_and_existing_batteries_accept_write_first_access() {
+        for tag in [b"SRAM_V112".as_slice(), b"SRAM_F_V102", b""] {
+            let mut rom = unmarked_cartridge();
+            rom.extend_from_slice(tag);
+            let mut gba = crate::gba::Gba::new(rom);
+            let save = &mut gba.sys.mem.save;
+            if tag.is_empty() {
+                let battery = vec![Cell::new(0xff); BATTERY_BYTES];
+                battery[0].set(1);
+                save.import(&battery);
+            }
+            write_test_pattern(save, 4);
+            assert_eq!(save.read(0x1200, 1), 3);
+        }
+    }
+
+    #[test]
+    fn flash_capacity_is_reported_before_the_first_bank_switch() {
+        for (marker, id) in [
+            (b"FLASH1M_V103", 0x1362),
+            (b"FLASH1M_V???", 0x1b32),
+            (b"FLASH512_V13", 0x1b32),
+        ] {
+            let mut rom = vec![0; 0x100];
+            rom.extend_from_slice(marker);
+            let mut gba = crate::gba::Gba::new(rom);
+            let save = &mut gba.sys.mem.save;
+            save.write(0x5555, 0xaa, 0);
+            save.write(0x2aaa, 0x55, 0);
+            save.write(0x5555, 0x90, 0);
+            assert_eq!(u16::from_le_bytes([save.read(0, 0), save.read(1, 0)]), id);
+        }
     }
 
     #[test]

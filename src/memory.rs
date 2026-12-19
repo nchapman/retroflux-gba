@@ -89,6 +89,9 @@ pub struct Memory {
     /// Mirrors wrap within this many bytes (a power of two at least 4 KiB... ROM sized).
     pub rom_mask: u32,
     pub save: crate::gba::save::Save,
+    /// AGB Print request, bank and read/write cursors, plus the write gate.
+    pub(crate) print_control: [u16; 4],
+    pub(crate) print_protect: u16,
     pub wait: WaitStates,
     /// Game Pak prefetch buffer enabled by WAITCNT bit 14.
     pub prefetch: bool,
@@ -122,6 +125,8 @@ impl Memory {
             rom,
             rom_mask,
             save: Default::default(),
+            print_control: [0; 4],
+            print_protect: 0,
             wait: WaitStates::new(),
             prefetch: false,
         }

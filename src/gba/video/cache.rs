@@ -12,6 +12,7 @@ pub(super) struct RowKey {
     // BG0CNT through BLDY; exclude the changing DISPSTAT and VCOUNT.
     registers: [u16; 39],
     affine: [i32; 6],
+    bg3_offset: [i32; 2],
     enabled: [i32; 4],
 }
 
@@ -23,6 +24,7 @@ impl RowKey {
             display: sys.regs[0],
             registers,
             affine: [r.sx, r.sy, r.dx, r.dy, r.dmx, r.dmy],
+            bg3_offset: r.bg3_offset,
             enabled: r.enabled,
         }
     }

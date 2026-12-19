@@ -40,20 +40,21 @@ pub struct Audio {
     sequencer_step: Option<u8>,
     channels: [filter::Filter; 2],
     previous: [i32; 2],
-    interval_start: [[i32; 2]; 2],
+    // At the finest resolution one mixer interval has 16 DAC slots.
+    slots: [[i32; 2]; 16],
     clock: u32,
     next_dac: i64,
 }
 
 crate::state::record!(Audio {
-    fifo, pulses, wave, noise, routing, sequencer_step, channels, previous, interval_start, clock, next_dac,
+    fifo, pulses, wave, noise, routing, sequencer_step, channels, previous, slots, clock, next_dac,
 } check |a| {
     let pending = if a.clock >= BLOCK_CLOCK / 2 { BLOCK_SAMPLES / 2 } else { 0 };
     let ready = a.channels[0].available();
     a.clock < BLOCK_CLOCK && a.clock.is_multiple_of(64) && a.sequencer_step.is_none_or(|s| s < 8)
         && (pending..=CAPACITY + BLOCK_SAMPLES).contains(&ready)
         && ready == a.channels[1].available()
-        && a.previous.iter().chain(a.interval_start.iter().flatten()).all(|s| s.unsigned_abs() <= 1023 * 48)
+        && a.previous.iter().chain(a.slots.iter().flatten()).all(|s| s.unsigned_abs() <= 1023 * 48)
 });
 
 impl Audio {
@@ -149,25 +150,35 @@ impl Audio {
     /// Commit DAC slots strictly before a timer changes its held sample.
     pub(super) fn before_timer(&mut self, time: i64, bias: u16, control: u16) {
         let period = 512 >> (bias >> 14);
-        self.advance(time - period + 1, bias, control);
+        self.advance(time & !(period - 1), bias, control);
     }
 
     /// Reset clears the filter and queue but retains the delta baseline
-    /// and the two mixer slots read by the startup event.
+    /// and mixer slots. The startup event reads the first two.
     pub(super) fn inherit_dac(&mut self, old: &Self) {
         self.previous = old.previous;
-        self.interval_start = old.interval_start;
+        self.slots = old.slots;
     }
 
     /// Publish the completed mixer interval, including the startup interval.
     pub(super) fn sample(&mut self, time: i64, bias: u16, control: u16) {
         if time == 0 {
-            for levels in self.interval_start {
-                self.push(levels, 512);
+            for i in 0..2 {
+                self.push(self.slots[i], 512);
             }
             return;
         }
         self.advance(time, bias, control);
+    }
+
+    /// The mixer reuses a fixed slot array. A rate change repositions the
+    /// write cursor without resampling slots already elapsed at the new rate.
+    pub(super) fn change_resolution(&mut self, time: i64, bias: u16) {
+        let period = 512 >> (bias >> 14);
+        let next = time & !(period - 1);
+        let mask = SAMPLE_INTERVAL as u32 - 1;
+        self.clock = self.clock & !mask | (next as u32 & mask);
+        self.next_dac = next;
     }
 
     fn advance(&mut self, time: i64, bias: u16, control: u16) {
@@ -175,6 +186,9 @@ impl Audio {
             return;
         }
         let period = 512 >> (bias >> 14);
+        if self.next_dac as u32 & (period - 1) != 0 {
+            self.change_resolution(self.next_dac, bias);
+        }
         let (left, right) = self.fifo.levels(control);
         while self.next_dac < time {
             let [pl, pr] = self.psg(control);
@@ -189,29 +203,29 @@ impl Audio {
     }
 
     fn push(&mut self, levels: [i32; 2], period: u32) {
-        // A drain preserves only 18 filter slots beyond the readable queue.
-        // Keep each 16-slot impulse within that tail by committing two samples
-        // at a time, even though the frontend sees only complete blocks.
         let half = BLOCK_CLOCK / 2;
         let offset = self.clock % half;
-        if offset == 0 {
-            self.interval_start[0] = levels;
-        } else if offset == period {
-            self.interval_start[1] = levels;
-        }
-        for (i, level) in levels.into_iter().enumerate() {
-            let change = level - self.previous[i];
-            if change != 0 {
-                self.channels[i].add(offset, change);
-                self.previous[i] = level;
-            }
-        }
-        if offset + period >= half {
-            for channel in &mut self.channels {
-                channel.commit_pair();
-            }
-        }
+        self.slots[(offset / period) as usize] = levels;
         self.clock = (self.clock + period) % BLOCK_CLOCK;
+        if offset + period < half {
+            return;
+        }
+        // Only the final resolution determines the spacing and number of
+        // slots in this interval. Commit the pair before the next drain.
+        let count = (half / period) as usize;
+        for (slot, &levels) in self.slots[..count].iter().enumerate() {
+            let offset = slot as u32 * period;
+            for (i, level) in levels.into_iter().enumerate() {
+                let change = level - self.previous[i];
+                if change != 0 {
+                    self.channels[i].add(offset, change);
+                    self.previous[i] = level;
+                }
+            }
+        }
+        for channel in &mut self.channels {
+            channel.commit_pair();
+        }
     }
 
     /// Stereo output pairs available to the frontend.
@@ -244,6 +258,77 @@ impl Audio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finer_dac_reuses_unwritten_slots_before_the_bias_change() {
+        use crate::{arm::Cpu, gba::System};
+        let mut sys = System::new(vec![]);
+        let mut cpu = Cpu::new();
+        sys.write16(&mut cpu, 0x0400_0084, 0x80);
+        sys.write16(&mut cpu, 0x0400_0080, 0x1100);
+        sys.write16(&mut cpu, 0x0400_0062, 0x4080);
+        sys.write16(&mut cpu, 0x0400_0064, 0x8000);
+        sys.audio.sample(1024, 512, 0);
+        cpu.cycles = 1024 + 320;
+        sys.write16(&mut cpu, 0x0400_0080, 0x1177);
+        sys.write16(&mut cpu, 0x0400_0088, 0xc200);
+        sys.audio.sample(16 * SAMPLE_INTERVAL, 0xc200, 0);
+
+        // The old interval filled only slots 0 and 1. The new rate starts
+        // mixing at slot 5, leaving the three intervening slots silent.
+        let mut expected = Audio::default();
+        for _ in 0..2 {
+            expected.push([96; 2], 512);
+        }
+        for slot in 0..15 * 16 {
+            let level = match slot {
+                0..=1 => 96,
+                2..=4 => 0,
+                _ => 768,
+            };
+            expected.push([level; 2], 64);
+        }
+        assert_eq!(sys.audio.take(32).unwrap(), expected.take(32).unwrap());
+    }
+
+    #[test]
+    fn coarser_dac_slot_closes_before_a_timer_on_its_boundary() {
+        let mut audio = Audio::default();
+        audio.before_timer(300, 0x4200, 0);
+        assert_eq!(audio.next_dac, 256);
+        audio.before_timer(512, 512, 0);
+        assert_eq!(audio.next_dac, 512);
+    }
+
+    #[test]
+    fn coarser_dac_holds_the_sample_until_its_next_boundary() {
+        let mut audio = Audio::default();
+        audio.write_psg(0, 0x80, 0x77);
+        audio.write_psg(0, 0x81, 0x11);
+        audio.write_psg(0, 0x62, 0x80);
+        audio.write_psg(0, 0x63, 0x40);
+        audio.write_psg(0, 0x64, 0xd0);
+        audio.write_psg(0, 0x65, 0x87); // First falling edge at 768.
+        audio.before_timer(800, 0x4200, 0);
+        assert_eq!(audio.slots[2], [4 * 4 * 48; 2]);
+        audio.change_resolution(800, 512);
+        audio.sample(1024, 512, 0);
+        assert_eq!(audio.previous, [4 * 4 * 48; 2]);
+        audio.sample(2048, 512, 0);
+        assert_eq!(audio.previous, [0; 2]);
+    }
+
+    #[test]
+    fn reducing_dac_resolution_keeps_the_next_interval_aligned() {
+        let mut audio = Audio::default();
+        audio.sample(0, 512, 0);
+        // Three fine slots have closed when SOUNDBIAS switches to 512 cycles.
+        audio.before_timer(800, 0x4200, 0);
+        audio.sample(SAMPLE_INTERVAL, 512, 0);
+        assert_eq!(audio.next_dac, SAMPLE_INTERVAL);
+        assert_eq!(audio.clock, 0);
+        assert_eq!(audio.available(), 4);
+    }
 
     #[test]
     fn reset_replays_the_first_two_dac_slots_against_the_last_level() {
@@ -326,8 +411,34 @@ mod tests {
         gba.sys.timeline.schedule(Event::Timer0, 510, 0);
         gba.sys.timeline.advance(510);
         gba.fire_due();
-        assert_eq!(gba.sys.audio.previous, [0, 2 * 48]);
+        assert_eq!(gba.sys.audio.next_dac, 512);
+        assert_eq!(gba.sys.audio.slots[0], [0, 2 * 48]);
         assert_eq!(gba.sys.audio.fifo.levels(0x0100), (0, 4));
+    }
+
+    #[test]
+    fn wave_ram_writes_advance_the_wave_latch_without_flushing_the_mixer() {
+        use crate::{arm::Cpu, gba::System};
+        for byte in [true, false] {
+            let mut sys = System::new(vec![]);
+            let mut cpu = Cpu::new();
+            sys.write16(&mut cpu, 0x0400_0084, 0x80);
+            sys.write16(&mut cpu, 0x0400_0080, 0x4477);
+            sys.write16(&mut cpu, 0x0400_0090, 0xf0);
+            sys.write16(&mut cpu, 0x0400_0070, 0xc0);
+            sys.write16(&mut cpu, 0x0400_0072, 0x2000);
+            sys.write16(&mut cpu, 0x0400_0074, 0x87c0);
+            // The first wave fetch at 536 precedes the inactive bank write.
+            cpu.cycles = 600;
+            if byte {
+                sys.write8(&mut cpu, 0x0400_0090, 0);
+            } else {
+                sys.write16(&mut cpu, 0x0400_0090, 0);
+            }
+            assert_eq!(sys.audio.next_dac, 0);
+            sys.audio.sample(1024, 512, 0);
+            assert_eq!(sys.audio.slots[..2], [[15 * 4 * 48; 2]; 2]);
+        }
     }
 
     #[test]

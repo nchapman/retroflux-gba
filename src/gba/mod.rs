@@ -272,6 +272,7 @@ impl Gba {
             cpu: Cpu::new(),
             sys: System::new(rom),
         };
+        gba.sys.mem.save.detect_backup(&gba.sys.mem.rom);
         gba.reset();
         gba
     }
@@ -284,6 +285,9 @@ impl Gba {
         let mut save = std::mem::take(&mut self.sys.mem.save);
         save.reset();
         let mut sys = System::new(rom);
+        // The skipped-firmware reset clears palette and OAM but leaves VRAM
+        // intact until software overwrites it. Only power-on starts with zeros.
+        sys.mem.vram = std::mem::take(&mut self.sys.mem.vram);
         sys.audio.inherit_dac(&self.sys.audio);
         sys.mem.save = save;
         self.sys = sys;
@@ -318,6 +322,7 @@ impl Gba {
                 break;
             }
         }
+        self.sys.mem.save.finish_frame();
     }
 
     /// Service every event due at or before the CPU's current cycle count.
@@ -358,11 +363,10 @@ impl Gba {
 
     /// Pop due events in priority order; returns the time to the next deadline.
     fn fire_due(&mut self) -> i64 {
+        // VBlank ends the frame after this batch. An instruction may also
+        // have crossed an audio deadline, so finish all callbacks due now.
         while let Some((event, late)) = self.sys.timeline.pop_due() {
             self.handle_event(event, late);
-            if self.sys.early_exit {
-                break;
-            }
         }
         self.sys.timeline.next(0).unwrap_or(i64::MAX)
     }

@@ -184,7 +184,7 @@ impl Renderer {
                 for (x, index) in indices.iter_mut().enumerate() {
                     let sx = self.sx + self.dx * x as i32;
                     let sy = self.sy + self.dy * x as i32;
-                    *index = affine_index(sys, sx, sy).unwrap_or(0);
+                    *index = affine_index(sys, ctrl, sx, sy).unwrap_or(0);
                 }
             } else {
                 let scroll = usize::from(sys.reg(0x10 + 4 * bg as u32));

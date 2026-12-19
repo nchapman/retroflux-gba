@@ -47,6 +47,21 @@ fn failed_restore_never_replaces_live_state() {
 }
 
 #[test]
+fn agb_print_cursor_and_write_gate_survive_restore() {
+    let mut core = Core::load(Content::Bytes(&[0; 256])).unwrap();
+    let gba = &mut core.machine;
+    gba.sys.write16(&mut gba.cpu, 0x09fe_2ffe, 0x20);
+    gba.sys.write16(&mut gba.cpu, 0x09fe_20fe, 7);
+    let checkpoint = snapshot(&core);
+    core.machine.reset();
+    core.unserialize(&checkpoint).unwrap();
+    let gba = &mut core.machine;
+    assert_eq!(gba.sys.read16(&gba.cpu, 0x09fe_20fe), 7);
+    gba.sys.write16(&mut gba.cpu, 0x09fe_20fe, 8);
+    assert_eq!(gba.sys.read16(&gba.cpu, 0x09fe_20fe), 8);
+}
+
+#[test]
 fn pending_dma_irq_and_sound_resume_on_the_same_cycles() {
     let mut core = Core::load(Content::None).unwrap();
     let gba = &mut core.machine;

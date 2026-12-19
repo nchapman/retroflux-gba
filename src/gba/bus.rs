@@ -32,6 +32,12 @@ pub const SRAM_SIZE: u32 = crate::memory::SRAM_SIZE as u32;
 const REGION_INVALID: u8 = 0xFF;
 const DEAD_BEEF: u32 = 0xDEAD_BEEF;
 
+// AGB Print uses halfword registers in the cartridge address space.
+const PRINT_CONTROL: u32 = 0x01fe_20f8;
+const PRINT_PUT: u32 = PRINT_CONTROL + 6;
+const PRINT_PROTECT: u32 = 0x01fe_2ffe;
+const PRINT_UNLOCK: u16 = 0x20;
+
 /// Direction of a block transfer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Block {
@@ -711,7 +717,13 @@ impl System {
             let half = (address & !(size - 1)) >> 1;
             match size {
                 4 => (half & 0xFFFF) | (half.wrapping_add(1) & 0xFFFF) << 16,
-                2 => half & 0xFFFF,
+                2 => match mirror & !1 {
+                    PRINT_PROTECT => u32::from(self.mem.print_protect),
+                    offset @ PRINT_CONTROL..=PRINT_PUT => {
+                        u32::from(self.mem.print_control[((offset - PRINT_CONTROL) / 2) as usize])
+                    }
+                    _ => half & 0xFFFF,
+                },
                 _ => half >> ((address & 1) * 8) & 0xFF,
             }
         }
@@ -966,10 +978,14 @@ impl System {
         }
     }
 
-    fn vram_write_stall(&self, address: u32) -> i64 {
+    fn is_bg_vram(&self, address: u32) -> bool {
         let dispcnt = self.reg(io::DISPCNT);
         let limit = if dispcnt & 7 >= 3 { 0x1_4000 } else { 0x1_0000 };
-        if self.video.should_stall && address & 0x1_FFFF < limit {
+        address & 0x1_FFFF < limit
+    }
+
+    fn vram_write_stall(&self, address: u32) -> i64 {
+        if self.video.should_stall && self.is_bg_vram(address) {
             vram_stall(self, 1)
         } else {
             0
@@ -1054,10 +1070,17 @@ impl System {
                 );
                 0
             }
-            // The first cartridge window accepts peripheral halfword
-            // writes (including debug output) without a ROM read wait.
-            8..=9 => 0,
-            10..=13 => i64::from(wait.nonseq16[address as usize >> 24]),
+            8..=9 => {
+                let offset = address & (CART_MIRROR_SIZE - 2);
+                match offset {
+                    PRINT_PROTECT => self.mem.print_protect = value,
+                    PRINT_CONTROL..=PRINT_PUT if self.mem.print_protect == PRINT_UNLOCK => {
+                        self.mem.print_control[((offset - PRINT_CONTROL) / 2) as usize] = value;
+                    }
+                    _ => {}
+                }
+                0
+            }
             14..=15 => {
                 self.mem
                     .save
@@ -1092,20 +1115,13 @@ impl System {
                 0
             }
             6 => {
-                let offset = address & 0x1_FFFF;
-                let index = if offset >= VRAM_SIZE {
-                    offset & 0x1_7FFF
-                } else {
-                    offset
-                } as usize;
-                self.video
-                    .renderer
-                    .store(&mut self.mem.vram, index, &[value]);
-                if self.video.should_stall {
-                    self.vram_write_stall(address)
-                } else {
-                    0
+                // BG VRAM drives both byte lanes on a byte store. OBJ VRAM
+                // ignores byte stores entirely.
+                if !self.is_bg_vram(address) {
+                    return 0;
                 }
+                self.write_vram16(address, u16::from_le_bytes([value; 2]));
+                self.vram_write_stall(address)
             }
             7 => {
                 self.video.renderer.store(
@@ -1115,7 +1131,6 @@ impl System {
                 );
                 0
             }
-            8..=13 => i64::from(self.mem.wait.nonseq16[address as usize >> 24]),
             14..=15 => {
                 self.mem.save.write(address, value, self.sys_time(cpu));
                 i64::from(self.mem.wait.nonseq16[address as usize >> 24])

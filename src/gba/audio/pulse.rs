@@ -40,7 +40,13 @@ impl Pulse {
         if self.subtracted && value & 8 == 0 {
             self.enabled = false;
         }
+        // Negate history belongs to the old sweep. A zero pace also cancels
+        // any pending calculation, including its negate side effect.
+        if value & 0x70 == 0 {
+            self.sweep_delay = 0;
+        }
         self.sweep = value;
+        self.subtracted = false;
     }
 
     fn sweep_target(&mut self) -> u16 {
@@ -142,6 +148,19 @@ impl Pulse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacing_a_subtractive_sweep_starts_a_new_negate_history() {
+        let mut pulse = Pulse::default();
+        pulse.write_sweep(0, 0x19);
+        pulse.write(0, 1, 0x40);
+        pulse.write(0, 3, 0x84);
+        pulse.clock_sweep(16384);
+        pulse.write_sweep(16384, 0x08);
+        pulse.clock_sweep(32768);
+        pulse.write_sweep(32768, 0);
+        assert!(pulse.enabled);
+    }
 
     #[test]
     fn sweep_checks_overflow_on_trigger_and_after_each_update() {

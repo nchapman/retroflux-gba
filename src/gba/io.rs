@@ -165,6 +165,23 @@ fn write_waitcnt(sys: &mut System, value: u16) {
     sys.set_reg(WAITCNT, value);
 }
 
+fn sound_write_time(sys: &mut System, cpu: &Cpu, address: u32) -> i64 {
+    let now = sys.sys_time(cpu);
+    // Wave RAM access synchronizes the wave latch, not the DAC mixer.
+    if address < 0x90 {
+        sys.audio
+            .before_timer(now, sys.reg(SOUNDBIAS), sys.reg(SOUNDCNT_HI));
+    }
+    now
+}
+
+fn write_bias(sys: &mut System, cpu: &Cpu, value: u16) {
+    if (sys.reg(SOUNDBIAS) ^ value) & 0xc000 != 0 {
+        sys.audio.change_resolution(sys.sys_time(cpu), value);
+    }
+    sys.set_reg(SOUNDBIAS, value & 0xC3FE);
+}
+
 fn write_master_sound(sys: &mut System, value: u16) {
     if value & 0x80 == 0 {
         sys.set_reg(SOUNDCNT_HI, sys.reg(SOUNDCNT_HI) & 0xFF00);
@@ -196,9 +213,7 @@ pub fn write(sys: &mut System, cpu: &mut Cpu, address: u32, value: u16) {
     // Direct Sound routing and gain apply when the pending DAC block is
     // mixed. Unlike PSG writes, changing them does not flush earlier slots.
     if (SOUND1CNT_LO..FIFO_A_LO).contains(&address) && address != SOUNDCNT_HI {
-        let now = sys.sys_time(cpu);
-        sys.audio
-            .before_timer(now, sys.reg(SOUNDBIAS), sys.reg(SOUNDCNT_HI));
+        let now = sound_write_time(sys, cpu, address);
         for (offset, byte) in value.to_le_bytes().into_iter().enumerate() {
             sys.audio.write_psg(now, address + offset as u32, byte);
         }
@@ -211,7 +226,7 @@ pub fn write(sys: &mut System, cpu: &mut Cpu, address: u32, value: u16) {
             sys.set_reg(SOUNDCNT_HI, value & 0x770F);
         }
         SOUNDCNT_X => write_master_sound(sys, value),
-        SOUNDBIAS => sys.set_reg(SOUNDBIAS, value & 0xC3FE),
+        SOUNDBIAS => write_bias(sys, cpu, value),
         KEYCNT => {
             sys.set_reg(KEYCNT, value & 0xC3FF);
             test_keypad_irq(sys);
@@ -268,6 +283,11 @@ pub fn write(sys: &mut System, cpu: &mut Cpu, address: u32, value: u16) {
             } else if let Some(timer) = timer_slot(address, TM0CNT_HI) {
                 let control = value & 0xC7;
                 sys.timer_write_control(timer, control, cpu);
+                // A new overflow can clock the FIFO and start DMA before
+                // the previous CPU deadline. Do not run past it.
+                if let Some(next) = sys.timeline.next(0) {
+                    cpu.next_event = cpu.next_event.min(next);
+                }
                 sys.set_reg(address, control);
             } else {
                 sys.set_reg(address, value);
@@ -386,9 +406,7 @@ pub fn write8(sys: &mut System, cpu: &mut Cpu, address: u32, value: u8) {
     let merged = u16::from(value) << shift | sys.reg(address & !1) & !(0xFFu16 << shift);
     if matches!(address, 0x62..=0x65 | 0x68..=0x69 | 0x6c..=0x6d | 0x72..=0x75 | 0x78..=0x79 | 0x7c..=0x7d | 0x90..=0x9f)
     {
-        let now = sys.sys_time(cpu);
-        sys.audio
-            .before_timer(now, sys.reg(SOUNDBIAS), sys.reg(SOUNDCNT_HI));
+        let now = sound_write_time(sys, cpu, address);
         sys.audio.write_psg(now, address, value);
         sys.set_reg(address & !1, sound_mask(address & !1, merged));
     } else {

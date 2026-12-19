@@ -115,3 +115,23 @@ fn parallel_and_serial_detection_are_mutually_exclusive() {
     assert_eq!(gba.sys.read8(&gba.cpu, 0x0e00_0000), 0);
     assert_eq!(receive(&mut gba, "000000"), u64::MAX);
 }
+
+#[test]
+fn eeprom_library_selects_serial_storage_before_parallel_dma() {
+    let mut rom = vec![0; 0x100];
+    rom.extend_from_slice(b"EEPROM_V123\0");
+    let mut gba = Gba::new(rom);
+    transfer(&mut gba, BUFFER, 0x0e00_0000, 1);
+    assert_eq!(receive(&mut gba, "000000"), u64::MAX);
+}
+
+#[test]
+fn malformed_or_unaligned_eeprom_tags_do_not_override_bus_detection() {
+    for marker in [b"EEPROM_V12?\0", b"\0EEPROM_V123"] {
+        let mut rom = vec![0; 0x100];
+        rom.extend_from_slice(marker);
+        let mut gba = Gba::new(rom);
+        gba.sys.write8(&mut gba.cpu, 0x0e00_0000, 42);
+        assert_eq!(gba.sys.read8(&gba.cpu, 0x0e00_0000), 42);
+    }
+}

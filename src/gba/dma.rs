@@ -142,8 +142,7 @@ impl Dma {
     fn schedule(&mut self, sys: &mut System, channel: usize, elapsed: i64) {
         let ch = &mut self.channel[channel];
         if timing(ch.reg) == TIMING_CUSTOM && matches!(channel, 1 | 2) {
-            // Sound DMA overrides destination stepping and transfer width.
-            ch.reg = (ch.reg & !(3 << 5)) | (2 << 5) | (1 << 10);
+            ch.reg = fifo_control(ch.reg);
             for (index, port) in [io::FIFO_A_LO, io::FIFO_B_LO].into_iter().enumerate() {
                 if ch.dest == 0x0400_0000 + port {
                     sys.audio.fifo.bind(index, channel);
@@ -293,6 +292,11 @@ impl Dma {
 
 fn element_wait(sys: &System, region: usize, width: u32, first: bool) -> i64 {
     let wait = &sys.mem.wait;
+    // The address registers are masked on write, but a running transfer
+    // can step into unmapped space. Only the base bus cycle applies there.
+    if region >= wait.seq32.len() {
+        return 0;
+    }
     match (width, first) {
         (4, true) => i64::from(wait.nonseq32[region]),
         (4, false) => i64::from(wait.seq32[region]),
@@ -359,6 +363,11 @@ pub(super) fn video_burst(sys: &mut System) -> bool {
     true
 }
 
+// Sound DMA overrides destination stepping and transfer width.
+fn fifo_control(reg: u16) -> u16 {
+    (reg & !(3 << 5)) | (2 << 5) | (1 << 10)
+}
+
 /// A sound request is already due at the timer overflow, not three cycles later.
 pub(super) fn run_fifo(sys: &mut System, channel: usize, index: usize, late: i64) {
     let mut dma = sys.dma;
@@ -368,6 +377,9 @@ pub(super) fn run_fifo(sys: &mut System, channel: usize, index: usize, late: i64
         && timing(ch.reg) == TIMING_CUSTOM
         && ch.next_dest == 0x0400_0000 + port
     {
+        // CNT_H can be rewritten while armed. Apply the FIFO overrides
+        // to the transfer without changing the register readback.
+        ch.reg = fifo_control(ch.reg);
         ch.when = sys.timeline.now() - late;
         ch.next_count = 4;
         dma.update(sys);
@@ -439,6 +451,16 @@ mod tests {
         sys.timeline.advance(sys.timeline.next(0).unwrap());
         assert_eq!(sys.timeline.pop_due(), Some((Event::Dma, 0)));
         gba
+    }
+
+    #[test]
+    fn incrementing_past_the_game_pak_window_keeps_clocking_dma() {
+        let mut gba = pending_copy(0x0300_0000, 0x0fff_fffc, 1 << 10);
+        let sys = &mut gba.sys;
+        sys.dma_service(&mut gba.cpu, 0);
+        assert_eq!(sys.dma.channel[3].next_count, 6);
+        assert_eq!(sys.bus, 0x0706_0504);
+        assert_eq!(sys.timeline.until(Event::Dma, 0), Some(2));
     }
 
     #[test]
