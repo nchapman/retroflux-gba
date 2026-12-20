@@ -47,6 +47,8 @@ pub(super) fn run_step<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System) {
         run_iwram(cpu, sys);
         return;
     }
+    #[cfg(feature = "profile")]
+    crate::profile::add(crate::profile::Counter::ArmDispatch, 1);
     let opcode = opcode(cpu);
     let cycles = prefetch_cycles(sys, cpu);
     advance_pipeline(cpu, sys);
@@ -119,6 +121,8 @@ fn run_iwram(cpu: &mut Cpu, sys: &mut System) {
     let [mut op, mut next] = cpu.prefetch;
     let mut pc = cpu.r[PC];
     while cycles < cpu.next_event && cpu.active_region == 3 && !cpu.thumb() {
+        #[cfg(feature = "profile")]
+        crate::profile::arm_iwram();
         let rd = (op >> 12 & 15) as usize;
         let rn = (op >> 16 & 15) as usize;
         pc = pc.wrapping_add(4);
@@ -190,6 +194,8 @@ fn repeat_countdown(cpu: &mut Cpu, sys: &System) {
     let taken = cpu.r[rd].saturating_sub(1) / step;
     let count = i64::from(taken).min(remaining / period);
     if count != 0 {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::Counter::ArmCountdown, count as u64);
         let result = cpu.r[rd] - count as u32 * step;
         subtraction_flags(cpu, result + step, step, result);
         cpu.r[rd] = result;

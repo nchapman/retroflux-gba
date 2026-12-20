@@ -431,6 +431,8 @@ pub fn write8(sys: &mut System, cpu: &mut Cpu, address: u32, value: u8) {
 
 /// Halt the CPU until the next enabled interrupt.
 pub fn halt(sys: &mut System, cpu: &mut Cpu) {
+    #[cfg(feature = "profile")]
+    crate::profile::add(crate::profile::Counter::HaltRequests, 1);
     cpu.next_event = cpu.cycles;
     cpu.halted = true;
     sys.halted = true;

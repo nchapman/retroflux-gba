@@ -244,11 +244,25 @@ impl Video {
         }
         let dispcnt = sys.reg(io::DISPCNT);
         if renderer.reuse_reset_row(y, dispcnt) {
+            #[cfg(feature = "profile")]
+            crate::profile::add(crate::profile::Counter::ResetRow, 1);
             return;
         }
         let mode = dispcnt & 7;
         let key = cache::RowKey::new(sys, renderer);
-        if !renderer.cache.hit(y, key) {
+        let hit = renderer.cache.hit(y, key);
+        #[cfg(feature = "profile")]
+        crate::profile::add(
+            if hit {
+                crate::profile::Counter::CachedRow
+            } else if dispcnt & 0x80 != 0 {
+                crate::profile::Counter::BlankRow
+            } else {
+                crate::profile::Counter::ComposedRow
+            },
+            1,
+        );
+        if !hit {
             if dispcnt & 0x80 != 0 {
                 renderer.forced_blank();
             } else {

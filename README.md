@@ -62,7 +62,8 @@ install or sibling checkout is needed. For a trusted development build, set
 `RETROFLUX_LAB` to its executable path.
 
 See [quality checks](docs/quality.md) for coverage, dependency audits,
-advisory lints and ROM-free benchmark comparisons.
+advisory lints, ROM-free benchmark comparisons and
+[native frame profiling](docs/quality.md#profile-native-frame-work).
 
 Read [PLAN.md](PLAN.md) and [ROADMAP.md](ROADMAP.md) before implementing devices.
 Copy `retroflux.local.example.toml` to `retroflux.local.toml` for private paths.

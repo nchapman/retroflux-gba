@@ -194,6 +194,8 @@ impl Audio {
         }
         let (left, right) = self.fifo.levels(control);
         while self.next_dac < time {
+            #[cfg(feature = "profile")]
+            crate::profile::add(crate::profile::Counter::DacSlots, 1);
             let [pl, pr] = self.psg(control);
             self.next_dac += i64::from(period);
             if self.available() >= CAPACITY {
@@ -215,6 +217,8 @@ impl Audio {
         }
         // Only the final resolution determines the spacing and number of
         // slots in this interval. Commit the pair before the next drain.
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::Counter::FilterCommits, 1);
         let count = (half / period) as usize;
         for (slot, &levels) in self.slots[..count].iter().enumerate() {
             let offset = slot as u32 * period;

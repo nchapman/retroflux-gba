@@ -124,3 +124,58 @@ candidate options, and select exactly one file in a ZIP. The benchmark
 preloads one route at a time and measures every recorded input from power-on
 without warmup. Reports use `suite/id`, not filenames. For performance against
 a reference use `bench:suite` separately.
+
+## Profile native frame work
+
+Use Python 3.10 or later and the existing trusted
+[frozen gameplay inputs](../suites/gameplay/README.md). For example, capture
+120 frames starting at frame 1501 of Sonic Advance:
+
+```sh
+mise run profile -- --case sonic-advance --first 1501 --frames 120 \
+    --output target/profiles/sonic/capture.json
+```
+
+Omit `--case` to profile the acceptance suite, or use `--fast` for the fast
+subset. By default the window starts at step 1 and continues to each recording's
+end. A specified window must fit every selected route. Use `--trials` to
+choose the number of timing runs (default 3). The task refuses to replace a
+capture or exceed Lab's 32 MiB capture limit. Captures identify routes and
+inputs; keep them private and use only trusted, immutable workload files.
+
+The task reuses Lab's verified workload export and the SDK workload loader. It
+runs timed native SDK steps with counting sinks in a normal release build.
+Loading, input decoding, pre-roll and hashing are not timed. The `profile`
+feature is off by default; its hooks and storage are absent from ordinary
+builds. A separate release build counts one step at a time after the same
+pre-roll. The task checks the full-recording native benchmark digest across
+passes. On the current SDK pin that digest comes from `bench::run`; its timing
+summary is discarded. Nothing here runs a reference, creates a recording or
+changes the machine's state format. This is a diagnostic, not a parity or
+throughput gate.
+
+Use a newer trusted Lab with `profile report` and `profile breakdown` (the
+port's pinned Lab can export workloads but predates profile analysis):
+
+```sh
+retroflux-lab profile report --input target/profiles/sonic/capture.json \
+    --output target/profiles/sonic/report.json --html target/profiles/sonic/index.html
+retroflux-lab profile breakdown --input target/profiles/sonic/capture.json \
+    --counter dist.dma.element.video_burst
+```
+
+Counter series describe executed work, not host time or guest hardware totals:
+
+| Counters | Counts per native SDK step |
+|---|---|
+| `cpu.arm.dispatch`, `cpu.arm.iwram_dispatch`, `cpu.thumb.dispatch` | Interpreter dispatches, including condition-failed ARM instructions and BIOS instructions. The IWRAM fast path is a subset of ARM, and Thumb's actually decoded wait-loop probe instructions count as dispatches. |
+| `cpu.arm.folded_countdown_iterations`, `cpu.thumb.folded_wait_iterations` | Whole iterations skipped by the ARM countdown and Thumb stable-wait fast paths, respectively. They are not dispatches and do not include other optimizations such as BIOS bulk copies. |
+| `cpu.pipeline_refills`, `cpu.halt_requests` | Explicit PC refills and HALT calls (including optimized interrupt waits); not sequential fetches, implicit refills within folded work or time spent asleep. |
+| `dist.ppu.row.*` | One bucket for each visible row reaching the renderer: reset-row reuse, cache hit, forced-blank fill on a miss, or composition on a miss. Frameskip-suppressed rows are excluded; the startup step is partial. |
+| `apu.dac_slots`, `apu.filter_commits`, `apu.fifo_dma_requests` | Mixer slots evaluated (even if the output queue is full), stereo filter commits, and timer-driven FIFO refill requests accepted by DMA. Startup may commit a pair without evaluating new slots. |
+| `dist.dma.element.*`, `dma.bytes` | One scalar or video-burst bucket per DMA element, using transfer width for bytes. No completion-only callbacks, and no extra count for the read half of the transfer. |
+| `timer.overflows`, `scheduler.callbacks` | Timer overflow handlers, including cascades, and due events dispatched by the scheduler, respectively. Cascades and bulk DMA elements are not separate scheduler callbacks. |
+
+Both distributions retain all buckets, including zeros, so Lab can distinguish
+measured inactivity from missing coverage. Shares describe work, not the
+fraction of frame time spent in a device.

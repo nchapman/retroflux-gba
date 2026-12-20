@@ -222,6 +222,8 @@ impl Cpu {
     /// Point the pipeline at `address`: refills both slots and charges the
     /// non-sequential plus sequential fetch of the new region.
     pub(crate) fn write_pc(&mut self, sys: &mut System, address: u32) -> i64 {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::Counter::PipelineRefills, 1);
         let width = self.width();
         self.poll = None;
         let pc = address & !(width - 1);

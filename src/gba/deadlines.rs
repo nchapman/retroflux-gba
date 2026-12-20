@@ -101,7 +101,22 @@ fn thumb_poll_matches_steps_through_timer_irq_and_hblank_dma() {
             }
             gba
         };
+        #[cfg(not(feature = "profile"))]
         let (gba, slept) = compare_until(setup, 2 * audio::SAMPLE_INTERVAL);
+        #[cfg(feature = "profile")]
+        let (gba, slept) = {
+            let (result, counts) =
+                crate::profile::capture(|| compare_until(setup, 2 * audio::SAMPLE_INTERVAL));
+            let counts: std::collections::BTreeMap<_, _> = counts.collect();
+            assert!(counts["cpu.arm.folded_countdown_iterations"] > 0);
+            if dma {
+                assert!(counts["cpu.thumb.folded_wait_iterations"] > 0);
+                assert_eq!(counts["cpu.halt_requests"], 0);
+            } else {
+                assert!(counts["cpu.halt_requests"] > 0);
+            }
+            result
+        };
         assert_eq!(slept, !dma);
         assert_eq!(gba.cpu.r[1], 1);
         assert!(gba.cpu.r[6] >= 3);

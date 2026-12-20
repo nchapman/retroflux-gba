@@ -227,7 +227,14 @@ mod tests {
         sys.write16(&mut cpu, MASTER, 0x80);
         sys.timer_tick(0, 0);
         assert_eq!(sys.dma.active, None);
+        #[cfg(not(feature = "profile"))]
         sys.timer_tick(1, 2);
+        #[cfg(feature = "profile")]
+        {
+            let (_, counts) = crate::profile::capture(|| sys.timer_tick(1, 2));
+            let counts: std::collections::BTreeMap<_, _> = counts.collect();
+            assert_eq!(counts["apu.fifo_dma_requests"], 1);
+        }
         assert_eq!(sys.dma.active, Some(2));
         assert_eq!(sys.timeline.until(Event::Dma, 0), Some(-2));
         assert_eq!(sys.dma.channel[2].next_count, 4);

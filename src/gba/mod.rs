@@ -378,6 +378,8 @@ impl Gba {
     }
 
     fn handle_event(&mut self, event: Event, late: i64) {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::Counter::Events, 1);
         match event {
             Event::Irq => self.trigger_irq(),
             Event::Video => video::tick_after(&mut self.sys, late, self.cpu.cycles),

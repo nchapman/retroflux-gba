@@ -37,6 +37,8 @@ pub fn step(cpu: &mut Cpu, sys: &mut System) {
 
 #[inline(always)]
 pub(super) fn run_step<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System) {
+    #[cfg(feature = "profile")]
+    crate::profile::add(crate::profile::Counter::ThumbDispatch, 1);
     let opcode = opcode(cpu) & 0xFFFF;
     let mut cycles = prefetch_cycles(sys, cpu);
     // Taken ROM branches replace both slots without observing the discarded
@@ -615,6 +617,11 @@ fn repeat_stable_wait(cpu: &mut Cpu, sys: &mut System) {
                 && sys.last_prefetched_pc == 0
             {
                 let remaining = cpu.next_event - cpu.cycles;
+                #[cfg(feature = "profile")]
+                crate::profile::add(
+                    crate::profile::Counter::ThumbWait,
+                    (remaining / period) as u64,
+                );
                 cpu.cycles += remaining / period * period;
             }
             return;

@@ -220,6 +220,8 @@ impl Dma {
         let ch = self.channel[channel];
         let reg = ch.reg;
         let width = width(reg);
+        #[cfg(feature = "profile")]
+        crate::profile::dma(crate::profile::Counter::ScalarDma, 1, u64::from(width));
         let source = ch.next_source;
         let dest = ch.next_dest;
         let source_region = (source >> 24) as usize;
@@ -364,6 +366,12 @@ pub(super) fn video_burst(sys: &mut System) -> bool {
     } else {
         u32::from(crate::memory::read_u16(data, bytes - 2)) * 0x1_0001
     };
+    #[cfg(feature = "profile")]
+    crate::profile::dma(
+        crate::profile::Counter::BurstDma,
+        count as u64,
+        u64::from(bytes),
+    );
     sys.bus = value;
     sys.dma.transfer_register = value;
     sys.dma_pc = sys.cpu_pc;
@@ -394,6 +402,8 @@ pub(super) fn run_fifo(sys: &mut System, channel: usize, index: usize, late: i64
     {
         // CNT_H can be rewritten while armed. Apply the FIFO overrides
         // to the transfer without changing the register readback.
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::Counter::FifoDma, 1);
         ch.reg = fifo_control(ch.reg);
         ch.when = sys.timeline.now() - late;
         ch.next_count = 4;
@@ -519,6 +529,22 @@ mod tests {
                 assert_eq!(actual.timeline.pop_due(), sys.timeline.pop_due());
             }
         }
+    }
+
+    #[cfg(feature = "profile")]
+    #[test]
+    fn profile_counts_elements_on_both_sides_of_the_burst() {
+        let mut gba = pending_copy(0x0300_0000, 0x0600_0000, 1 << 10);
+        let (_, counts) = crate::profile::capture(|| {
+            assert!(video_burst(&mut gba.sys));
+            gba.sys.timeline.advance(gba.sys.timeline.next(0).unwrap());
+            assert_eq!(gba.sys.timeline.pop_due(), Some((Event::Dma, 0)));
+            gba.sys.dma_service(&mut gba.cpu, 0);
+        });
+        let counts: std::collections::BTreeMap<_, _> = counts.collect();
+        assert_eq!(counts["dist.dma.element.video_burst"], 6);
+        assert_eq!(counts["dist.dma.element.scalar"], 1);
+        assert_eq!(counts["dma.bytes"], 28);
     }
 
     #[test]

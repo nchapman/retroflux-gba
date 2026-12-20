@@ -46,6 +46,8 @@ fn reg(timer: usize) -> u32 {
 impl Timers {
     /// Overflow of `timer`, fired `late` cycles after its scheduled time.
     pub(crate) fn tick(&mut self, timer: usize, sys: &mut System, late: i64, elapsed: i64) {
+        #[cfg(feature = "profile")]
+        crate::profile::add(crate::profile::Counter::TimerOverflows, 1);
         let flags = self.timer[timer].flags;
         if flags & FLAG_COUNT_UP != 0 {
             sys.set_reg(reg(timer), self.timer[timer].reload);
