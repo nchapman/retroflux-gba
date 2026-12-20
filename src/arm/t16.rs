@@ -491,7 +491,7 @@ fn taken_branch<const FOLD: bool>(
         && (8..=13).contains(&cpu.active_region))
     .then(|| ram_poll(cpu, sys, target))
     .flatten();
-    cpu.cycles += cycles + cpu.write_pc(sys, target);
+    cpu.cycles += cycles + cpu.refill(sys, target);
     cpu.poll = poll;
     // Probe loads and calls in equality waits or short loops (e.g. load,
     // compare, branch). Longer relational loops are usually counted work:

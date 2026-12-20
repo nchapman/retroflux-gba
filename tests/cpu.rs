@@ -595,6 +595,31 @@ fn run_stops_at_exchange_then_fetches_thumb_words_across_iwram_mirror() {
 }
 
 #[test]
+fn iwram_link_and_refill_match_steps_across_the_ram_mirror() {
+    // BL from 0x7ff0 to 0x7ffc, then execute the second slot across the mirror.
+    // MOV pc,lr returns to the skipped ADD, followed by a branch back to BL.
+    let machine = || {
+        let mut gba = rom(&[]);
+        gba.sys.mem.iwram[0x7ff0..].copy_from_slice(&words(&[
+            0xeb00_0001,
+            0xe280_0001,
+            0xeaff_fffc,
+            0xe281_1001,
+        ]));
+        gba.sys.mem.iwram[..4].copy_from_slice(&0xe1a0_f00e_u32.to_le_bytes());
+        gba.cpu.jump(&mut gba.sys, 0x0300_7ff0);
+        gba
+    };
+    let mut fast = machine();
+    let mut slow = machine();
+    for duration in 1..40 {
+        compare_run(&mut fast, &mut slow, duration);
+    }
+    assert_eq!(fast.cpu.r[14], 0x0300_7ff4);
+    assert!(fast.cpu.r[0] > 0);
+}
+
+#[test]
 fn arm_countdowns_match_steps_at_partial_iterations_and_exit() {
     // subs r2,r2,#imm; bhi/bne start; b .
     for (branch, immediate, initial) in [
@@ -775,6 +800,39 @@ fn iwram_predicates_and_transfers_match_steps_at_every_deadline() {
         }
         assert_eq!(fast.cpu.r[8], 3);
     }
+}
+
+#[test]
+fn iwram_word_and_byte_transfers_preserve_queued_code_and_writeback() {
+    // STR replaces the word fetched during that instruction. The queued ADD
+    // must still run, while a later unaligned LDR sees the replacement.
+    let code = words(&[
+        0xe480_1004, // str r1,[r0],#4
+        0xe550_2004, // ldrb r2,[r0,#-4]
+        0xe283_3001, // add r3,r3,#1
+        0xe730_4005, // ldr r4,[r0,-r5]!
+        0xe7c6_2105, // strb r2,[r6,r5,lsl #2]
+        0xeaff_fffe, // b .
+    ]);
+    let machine = || {
+        let mut gba = rom(&[]);
+        gba.sys.mem.iwram[..code.len()].copy_from_slice(&code);
+        gba.cpu.jump(&mut gba.sys, 0x0300_0000);
+        gba.cpu.r[0] = 0x0300_0008;
+        gba.cpu.r[1] = 0xe283_3007;
+        gba.cpu.r[5] = 3;
+        gba.cpu.r[6] = 0x0200_0000;
+        gba
+    };
+    let mut fast = machine();
+    let mut slow = machine();
+    for _ in 0..5 {
+        compare_run(&mut fast, &mut slow, 1);
+    }
+    assert_eq!(fast.cpu.r[3], 1);
+    assert_eq!(fast.cpu.r[4], 0x07e2_8330);
+    assert_eq!(fast.sys.mem.ewram[12], 7);
+    assert_eq!(fast.sys.mem.ewram, slow.sys.mem.ewram);
 }
 
 #[test]

@@ -76,7 +76,7 @@ fn execute<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, opcode: u32, mut c
         2 | 3 => load_store(cpu, sys, opcode, &mut cycles),
         4 => block_transfer(cpu, sys, opcode, &mut cycles),
         5 => {
-            branch(cpu, sys, opcode, &mut cycles);
+            cycles += branch(cpu, sys, opcode);
             cpu.cycles += cycles;
             if FOLD && matches!(cpu.prefetch[1], 0x8aff_fffd | 0x1aff_fffd) {
                 repeat_countdown(cpu, sys);
@@ -131,6 +131,19 @@ fn run_iwram(cpu: &mut Cpu, sys: &mut System) {
         if cond == 14 || cpu.condition(cond) {
             match op >> 20 & 255 {
                 0 if plain_mul(op) => cycles += iwram_mul(cpu, op),
+                // A direct branch replaces both slots. Skip the discarded sequential
+                // fetch and keep the refill in this loop for local IWRAM targets.
+                0xa0..=0xbf if branch_target(pc, op) >> 24 == 3 => {
+                    cycles += 1 + branch(cpu, sys, op);
+                    if matches!(cpu.prefetch[1], 0x8aff_fffd | 0x1aff_fffd) {
+                        cpu.cycles = cycles;
+                        repeat_countdown(cpu, sys);
+                        cycles = cpu.cycles;
+                    }
+                    pc = cpu.r[PC];
+                    [op, next] = cpu.prefetch;
+                    continue;
+                }
                 // Common flag-preserving operations bypass the full ALU.
                 0x08 if op & 0x10 == 0 && rd != PC => {
                     let m = arm_shifted_operand(cpu, op, cpu.cpsr >> 29 & 1).0;
@@ -149,9 +162,12 @@ fn run_iwram(cpu: &mut Cpu, sys: &mut System) {
                 _ => {
                     cpu.prefetch = [next, sys.fetch(cpu, pc)];
                     cpu.cycles = cycles;
-                    // Specialize mode 3 transfers without PC writeback or refill.
-                    if op & 0x0e00_0090 == 0x90 && op & 0x60 != 0 && rn != PC && rd != PC {
-                        let mut elapsed = 1;
+                    // Specialize ordinary transfers without PC writeback or refill.
+                    let mut elapsed = 1;
+                    if op & 0x0c00_0000 == 0x0400_0000 && rn != PC && rd != PC {
+                        load_store(cpu, sys, op, &mut elapsed);
+                        cpu.cycles += elapsed;
+                    } else if op & 0x0e00_0090 == 0x90 && op & 0x60 != 0 && rn != PC && rd != PC {
                         halfword_transfer(cpu, sys, op, &mut elapsed);
                         cpu.cycles += elapsed;
                     } else {
@@ -500,6 +516,7 @@ fn writeback(cpu: &mut Cpu, sys: &mut System, opcode: u32, indexed: u32, cycles:
     }
 }
 
+#[inline(always)]
 fn load_store(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
     let rd = (opcode >> 12 & 0xF) as usize;
     let pre_indexed = opcode & 0x0100_0000 != 0;
@@ -610,12 +627,16 @@ fn swap(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
 }
 
 #[inline(always)]
-fn branch(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
+fn branch(cpu: &mut Cpu, sys: &mut System, opcode: u32) -> i64 {
     if opcode & 0x0100_0000 != 0 {
         cpu.r[LR] = cpu.r[PC].wrapping_sub(4);
     }
+    cpu.refill(sys, branch_target(cpu.r[PC], opcode))
+}
+
+fn branch_target(pc: u32, opcode: u32) -> u32 {
     let offset = ((opcode << 8) as i32 >> 6) as u32;
-    *cycles += cpu.write_pc(sys, cpu.r[PC].wrapping_add(offset));
+    pc.wrapping_add(offset)
 }
 
 /// Branch and exchange: bit 0 of the target selects Thumb.
