@@ -148,8 +148,9 @@ runs timed native SDK steps with counting sinks in a normal release build.
 Loading, input decoding, pre-roll and hashing are not timed. The `profile`
 feature is off by default; its hooks and storage are absent from ordinary
 builds. A separate release build counts one step at a time after the same
-pre-roll. The task checks the full-recording digest from `bench::run` across
-passes and discards that benchmark's timing summary. Nothing here runs a
+pre-roll. After each pass, `bench::replay_digest` verifies the whole recording
+on a fresh machine without running another timing trial. The task requires
+identical digests across all passes. Nothing here runs a
 reference, creates a recording or changes the machine's state format. This is
 a diagnostic, not a parity or throughput gate.
 

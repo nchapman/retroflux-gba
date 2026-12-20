@@ -6,8 +6,7 @@ use retroflux_core::{Host, Session};
 use retroflux_recording::Frame;
 use retroflux_sdk::{Content, CoreError, NativeSession, Step};
 use retroflux_test_host::{
-    AudioCount, LatestAv, VideoCount,
-    bench::{self, Inputs},
+    AudioCount, LatestAv, VideoCount, bench,
     workload::{self, Limits},
 };
 use serde_json::{Value, json};
@@ -109,11 +108,8 @@ fn run(
         let name = format!("{}/{}", row.suite, row.id);
         let window = interval(first, count, script.len())?;
         let mut pass = observe(content, &script, window)?;
-        // This port's SDK pin exposes the transcript through bench::run.
-        // Discard its timings; only the selected timing pass supplies times.
-        pass["digest"] = bench::run::<Core>(&name, content, Inputs::Replay(&script))?
-            .digest
-            .into();
+        // Verify the entire recording independently, even for a short observed window.
+        pass["digest"] = bench::replay_digest::<Core>(&name, content, &script)?.into();
         pass["name"] = name.into();
         pass["first"] = first.into();
         pass["content_id"] = row.content_id.into();
@@ -200,13 +196,8 @@ mod tests {
     fn active_counters_leave_the_sdk_transcript_unchanged() {
         let rom = probe();
         let replay = || {
-            bench::run::<Core>(
-                "probe",
-                Content::Bytes(&rom),
-                Inputs::Replay(&[Frame::default(); 2]),
-            )
-            .unwrap()
-            .digest
+            bench::replay_digest::<Core>("probe", Content::Bytes(&rom), &[Frame::default(); 2])
+                .unwrap()
         };
         let inactive = replay();
         let (active, mut counters) = native_retroflux_gba::profile::capture(replay);
