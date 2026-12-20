@@ -65,6 +65,5 @@ Report unsupported modes or unstable observations as blocked.
 
 After verifying parity, use
 `mise run bench:suite -- --suite gba --trials 3` to time the candidate export.
-The pinned Lab measures speed only. With a trusted newer Lab selected via
-`RETROFLUX_LAB` that lists both flags in `suite bench --help`, append
+The pinned Lab times only the candidate by default. Append
 `--paired --verify-first` to require a match before timing both cores.

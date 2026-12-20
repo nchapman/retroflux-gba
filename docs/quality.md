@@ -148,19 +148,18 @@ runs timed native SDK steps with counting sinks in a normal release build.
 Loading, input decoding, pre-roll and hashing are not timed. The `profile`
 feature is off by default; its hooks and storage are absent from ordinary
 builds. A separate release build counts one step at a time after the same
-pre-roll. The task checks the full-recording native benchmark digest across
-passes. On the current SDK pin that digest comes from `bench::run`; its timing
-summary is discarded. Nothing here runs a reference, creates a recording or
-changes the machine's state format. This is a diagnostic, not a parity or
-throughput gate.
+pre-roll. The task checks the full-recording digest from `bench::run` across
+passes and discards that benchmark's timing summary. Nothing here runs a
+reference, creates a recording or changes the machine's state format. This is
+a diagnostic, not a parity or throughput gate.
 
-Use a newer trusted Lab with `profile report` and `profile breakdown` (the
-port's pinned Lab can export workloads but predates profile analysis):
+Use the pinned Lab to render the capture or inspect a counter. Leave
+`RETROFLUX_LAB` unset to use the project pin:
 
 ```sh
-retroflux-lab profile report --input target/profiles/sonic/capture.json \
+mise run lab -- profile report --input target/profiles/sonic/capture.json \
     --output target/profiles/sonic/report.json --html target/profiles/sonic/index.html
-retroflux-lab profile breakdown --input target/profiles/sonic/capture.json \
+mise run lab -- profile breakdown --input target/profiles/sonic/capture.json \
     --counter dist.dma.element.video_burst
 ```
 

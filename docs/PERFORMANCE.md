@@ -12,8 +12,9 @@ mise run lab -- --local retroflux.local.toml verify --json > "$verify_report"
 
 For an A/B run set `lock` to the local frozen `gba` lock file and `reference`
 and `candidate` to the same libraries authorized in the local configuration.
-Use private paths for both reports. The named-suite benchmark alone measures
-only the candidate; the explicit lock form can time both sides.
+Use private paths for both reports. The named-suite benchmark measures only
+the candidate by default; add `--paired --verify-first` to check for a match
+before timing both cores. The explicit lock form below can also time both sides.
 
 ```sh
 mise run lab -- suite bench "$lock" --reference "$reference" \
