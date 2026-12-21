@@ -595,6 +595,34 @@ fn run_stops_at_exchange_then_fetches_thumb_words_across_iwram_mirror() {
 }
 
 #[test]
+fn iwram_sequential_fetch_stays_latched_until_a_rom_refill() {
+    let machine = || {
+        let mut gba = rom(&words(&[0xe3a0_3004, 0xeaff_fffe])); // mov r3,#4; b .
+        gba.sys.mem.iwram[0x7ff8..].copy_from_slice(&words(&[
+            0xe3b0_0000, // movs r0,#0
+            0x13a0_0001, // movne r0,#1 (failed predicate)
+        ]));
+        gba.sys.mem.iwram[..12].copy_from_slice(&words(&[
+            0xe3a0_1002, // mov r1,#2
+            0xe281_2001, // add r2,r1,#1
+            0xe1a0_f00e, // mov pc,lr
+        ]));
+        gba.cpu.jump(&mut gba.sys, 0x03ff_fff8);
+        gba.cpu.r[14] = ENTRY;
+        gba
+    };
+    let mut fast = machine();
+    let mut slow = machine();
+    compare_run(&mut fast, &mut slow, 4);
+    assert_eq!(fast.cpu.active_region, 3);
+    assert_eq!(fast.cpu.r[15], 0x0400_000c);
+    assert_eq!(&fast.cpu.r[..3], &[0, 2, 3]);
+    compare_run(&mut fast, &mut slow, 32);
+    assert_eq!(fast.cpu.active_region, 8);
+    assert_eq!(fast.cpu.r[3], 4);
+}
+
+#[test]
 fn iwram_link_and_refill_match_steps_across_the_ram_mirror() {
     // BL from 0x7ff0 to 0x7ffc, then execute the second slot across the mirror.
     // MOV pc,lr returns to the skipped ADD, followed by a branch back to BL.

@@ -60,7 +60,12 @@ pub(super) fn run_step<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System) {
 #[inline(always)]
 fn passes(cpu: &Cpu, opcode: u32) -> bool {
     let condition = (opcode >> 28) as u8;
-    condition == 14 || cpu.condition(condition)
+    let passed = condition == 14 || cpu.condition(condition);
+    #[cfg(feature = "profile")]
+    if !passed {
+        crate::profile::add(crate::profile::Counter::ArmConditionFailed, 1);
+    }
+    passed
 }
 
 /// IWRAM alone can defer publishing the queue and the instruction's start
@@ -80,12 +85,20 @@ enum Completion {
 #[inline(always)]
 fn publish(cpu: &mut Cpu, sys: &System, pending: Option<Pending>) {
     if let Some(pending) = pending {
-        cpu.prefetch = [pending.next, sys.fetch(cpu, cpu.r[PC])];
+        cpu.prefetch = [pending.next, sys.fetch_iwram(cpu, cpu.r[PC])];
         cpu.cycles = pending.start;
     }
 }
 
-#[decoder(32)]
+#[decoder(
+    32,
+    profile(
+        feature = "profile",
+        "cpu.arm.family",
+        FAMILIES,
+        crate::profile::arm_family
+    )
+)]
 #[inline(always)]
 fn dispatch<const FOLD: bool>(
     cpu: &mut Cpu,
@@ -153,7 +166,7 @@ fn run_iwram(cpu: &mut Cpu, sys: &mut System) {
     let mut cycles = cpu.cycles;
     let [mut op, mut next] = cpu.prefetch;
     let mut pc = cpu.r[PC];
-    while cycles < cpu.next_event && cpu.active_region == 3 && !cpu.thumb() {
+    while cycles < cpu.next_event {
         #[cfg(feature = "profile")]
         crate::profile::arm_iwram();
         pc = pc.wrapping_add(4);
@@ -169,11 +182,15 @@ fn run_iwram(cpu: &mut Cpu, sys: &mut System) {
             pc = cpu.r[PC];
             [op, next] = cpu.prefetch;
             cycles = cpu.cycles + elapsed;
+            // Only a published instruction can change mode or fetch region.
+            if cpu.active_region != 3 || cpu.thumb() {
+                break;
+            }
             continue;
         }
         cycles += elapsed;
         op = next;
-        next = sys.fetch(cpu, pc);
+        next = sys.fetch_iwram(cpu, pc);
     }
     cpu.prefetch = [op, next];
     cpu.cycles = cycles;

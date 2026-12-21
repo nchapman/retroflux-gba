@@ -162,6 +162,10 @@ mise run lab -- profile report --input target/profiles/sonic/capture.json \
     --output target/profiles/sonic/report.json --html target/profiles/sonic/index.html
 mise run lab -- profile breakdown --input target/profiles/sonic/capture.json \
     --counter dist.dma.element.video_burst
+mise run lab -- profile explain --input target/profiles/sonic/capture.json \
+    --counter cpu.thumb.dispatch
+mise run lab -- profile breakdown --input target/profiles/sonic/capture.json \
+    --counter dist.cpu.thumb.family.Immediate
 ```
 
 Counter series describe executed work, not host time or guest hardware totals:
@@ -169,6 +173,9 @@ Counter series describe executed work, not host time or guest hardware totals:
 | Counters | Counts per native SDK step |
 |---|---|
 | `cpu.arm.dispatch`, `cpu.arm.iwram_dispatch`, `cpu.thumb.dispatch` | Interpreter dispatches, including condition-failed ARM instructions and BIOS instructions. The IWRAM fast path is a subset of ARM, and Thumb's actually decoded wait-loop probe instructions count as dispatches. |
+| `cpu.arm.condition_failed`, `dist.cpu.arm.family.*` | Failed predicates skip the ARM match. The failures plus all selected family rows equal ARM dispatches, including IWRAM. |
+| `dist.cpu.thumb.issue.*` | Every Thumb dispatch selects `Conditional` (including undefined and SWI) or `_` (sequential). This is a prefix count, not taken branches. |
+| `dist.cpu.thumb.family.*` | Only sequential Thumb instructions enter this match. Its total equals the issue `_` bucket. `AlreadyIssued` must remain zero. Do not add these counts to the issue group. |
 | `cpu.arm.folded_countdown_iterations`, `cpu.thumb.folded_wait_iterations` | Whole iterations skipped by the ARM countdown and Thumb stable-wait fast paths, respectively. They are not dispatches and do not include other optimizations such as BIOS bulk copies. |
 | `cpu.pipeline_refills`, `cpu.halt_requests` | Explicit PC refills and HALT calls (including optimized interrupt waits); not sequential fetches, implicit refills within folded work or time spent asleep. |
 | `dist.ppu.row.*` | One bucket for each visible row reaching the renderer: reset-row reuse, cache hit, forced-blank fill on a miss, or composition on a miss. Frameskip-suppressed rows are excluded; the startup step is partial. |
@@ -176,6 +183,8 @@ Counter series describe executed work, not host time or guest hardware totals:
 | `dist.dma.element.*`, `dma.bytes` | One scalar or video-burst bucket per DMA element, using transfer width for bytes. No completion-only callbacks, and no extra count for the read half of the transfer. |
 | `timer.overflows`, `scheduler.callbacks` | Timer overflow handlers, including cascades, and due events dispatched by the scheduler, respectively. Cascades and bulk DMA elements are not separate scheduler callbacks. |
 
-Both distributions retain all buckets, including zeros, so Lab can distinguish
-measured inactivity from missing coverage. Shares describe work, not the
-fraction of frame time spent in a device.
+All distributions retain zero buckets, so Lab can distinguish measured
+inactivity from missing coverage. Select either dispatch counter in the
+timeline to see its related groups. The [decoder profiling workflow](https://github.com/nchapman/retroflux/blob/393598ad52662743dee2818cb228a7b747fc26f3/docs/profiling.md#profile-a-cpu-decoder)
+explains how to select contrasting cases and check a proposed optimization.
+Shares describe work, not the fraction of frame time spent in a device.

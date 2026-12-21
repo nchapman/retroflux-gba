@@ -440,10 +440,22 @@ impl System {
         }
     }
 
+    // Sequential steps retain the latched mask even across a mirror.
+    #[inline(always)]
+    fn code_offset(cpu: &Cpu, address: u32) -> usize {
+        ((address & cpu.active_mask) as usize) + cpu.active_offset
+    }
+
+    #[inline(always)]
+    pub(crate) fn fetch_iwram(&self, cpu: &Cpu, address: u32) -> u32 {
+        debug_assert_eq!(cpu.active_region, 3);
+        read_u32(&self.mem.iwram, Self::code_offset(cpu, address) as u32)
+    }
+
     /// Instruction fetch from the active code region (no cycle accounting).
     #[inline(always)]
     pub fn fetch(&self, cpu: &Cpu, address: u32) -> u32 {
-        let offset = ((address & cpu.active_mask) as usize) + cpu.active_offset;
+        let offset = Self::code_offset(cpu, address);
         // Inline just the Game Pak and IWRAM paths in the decoder.
         if cpu.active_region == 3 {
             return read_u32(&self.mem.iwram, offset as u32);

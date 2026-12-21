@@ -185,6 +185,15 @@ mod tests {
             assert!(full["counters"]["cpu.arm.dispatch"][0].as_u64().unwrap() > 0);
             assert_eq!(counters["cpu.arm.dispatch"], json!([0, 0]));
             assert!(counters["cpu.thumb.dispatch"][0].as_u64().unwrap() > 0);
+            assert_eq!(
+                counters["dist.cpu.thumb.family.Branch"],
+                counters["cpu.thumb.dispatch"]
+            );
+            assert_eq!(
+                counters["dist.cpu.thumb.issue._"],
+                counters["cpu.thumb.dispatch"]
+            );
+            assert_eq!(counters["dist.cpu.arm.family.Branch"], json!([0, 0]));
             assert!(counters["apu.dac_slots"][0].as_u64().unwrap() > 0);
             assert!(counters["apu.filter_commits"][0].as_u64().unwrap() > 0);
             assert_eq!(counters["dist.dma.element.scalar"], json!([0, 0]));

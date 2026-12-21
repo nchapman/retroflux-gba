@@ -70,7 +70,10 @@ def capture(args, workload):
     rows = subprocess.check_output([counters, *window], input=workload).splitlines()
     merge(cases, map(json.loads, rows), lengths, True)
     report = dict(schema='retroflux.profile.v1', project=selection['project'], revision=revision,
-                  toolchain=toolchain, cases=cases)
+                  toolchain=toolchain, cases=cases, drilldowns=[
+                      dict(counter='cpu.arm.dispatch', groups=['cpu.arm.family']),
+                      dict(counter='cpu.thumb.dispatch', groups=['cpu.thumb.issue', 'cpu.thumb.family']),
+                  ])
     data = json.dumps(report, separators=(',', ':'), allow_nan=False).encode()
     if len(data) > MAX_CAPTURE:
         raise ValueError('capture exceeds 32 MiB; select fewer frames, cases or trials')

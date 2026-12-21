@@ -37,7 +37,15 @@ pub(super) fn run_step<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System) {
 
 // Resolve conditional branches before fetching the sequential slot. The last
 // two selectors are traps, not ARM's AL/NV predicates.
-#[decoder(16)]
+#[decoder(
+    16,
+    profile(
+        feature = "profile",
+        "cpu.thumb.issue",
+        ISSUE,
+        crate::profile::thumb_issue
+    )
+)]
 #[inline(always)]
 fn issue<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, word: u16) {
     let mut cycles = prefetch_cycles(sys, cpu);
@@ -66,7 +74,16 @@ fn issue<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, word: u16) {
 }
 
 // A first match on the major family keeps the Thumb hot loop compact.
-#[decoder(16, group = 3)]
+#[decoder(
+    16,
+    group = 3,
+    profile(
+        feature = "profile",
+        "cpu.thumb.family",
+        FAMILIES,
+        crate::profile::thumb_family
+    )
+)]
 #[inline(always)]
 fn dispatch<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, word: u16, cycles: &mut i64) {
     match word {
