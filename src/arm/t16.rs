@@ -7,11 +7,8 @@
 //! a sequential fetch of the target region.
 
 use super::a32::{bx, multiply_wait};
-use super::ops::{
-    addition_carry_flags, addition_flags, logical_flags, set_nz, shift_asr, shift_lsl, shift_lsr,
-    shift_ror, subtraction_carry_flags, subtraction_flags,
-};
-use super::{Cpu, FLAG_C, LR, PC, SP, advance_pipeline, opcode};
+use super::ops::{Shift, add, logical_flags, set_nz, sub};
+use super::{Cpu, LR, PC, SP, advance_pipeline, opcode};
 use crate::gba::{Block, System};
 use retroflux_cpu::decoder;
 
@@ -60,38 +57,18 @@ pub(super) fn run_step<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System) {
 fn dispatch<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, word: u16, cycles: &mut i64) {
     let opcode = u32::from(word);
     match word {
-        Lsl("00000 amount:u5 rm:r3 rd:r3") => {
-            let value = cpu.r[rm];
-            let (result, carry) = if amount == 0 {
-                (value, cpu.cpsr & FLAG_C >> 29)
+        Lsl("00000 amount:u5 rm:r3 rd:r3") => immediate_shift(cpu, Shift::Lsl, rm, rd, amount),
+        Lsr("00001 amount:u5 rm:r3 rd:r3") => immediate_shift(cpu, Shift::Lsr, rm, rd, amount),
+        Asr("00010 amount:u5 rm:r3 rd:r3") => immediate_shift(cpu, Shift::Asr, rm, rd, amount),
+        AddSub("00011 immediate:bool subtract:bool op:r3 rs:r3 rd:r3") => {
+            let operand = if immediate { op as u32 } else { cpu.r[op] };
+            let result = if subtract {
+                sub(cpu.r[rs], operand, 1)
             } else {
-                shift_lsl(value, amount)
+                add(cpu.r[rs], operand, 0)
             };
-            logical_flags(cpu, result, carry);
-            cpu.r[rd] = result;
+            cpu.r[rd] = result.set_flags(cpu);
         }
-        Lsr("00001 amount:u5 rm:r3 rd:r3") => {
-            let value = cpu.r[rm];
-            let (result, carry) = if amount == 0 {
-                (0, value >> 31)
-            } else {
-                shift_lsr(value, amount)
-            };
-            logical_flags(cpu, result, carry);
-            cpu.r[rd] = result;
-        }
-        Asr("00010 amount:u5 rm:r3 rd:r3") => {
-            let value = cpu.r[rm];
-            let (result, carry) = if amount == 0 {
-                let sign = value >> 31;
-                (sign.wrapping_neg(), sign)
-            } else {
-                shift_asr(value, amount)
-            };
-            logical_flags(cpu, result, carry);
-            cpu.r[rd] = result;
-        }
-        AddSub("00011 ..... ... ...") => add_sub_3bit(cpu, opcode),
         Immediate("001 .. ... ........") => immediate_op(cpu, word),
         Alu("010000 .... ... ...") => alu(cpu, sys, word, cycles),
         HighRegister("010001 .. .... ....") => high_register(cpu, sys, word, cycles),
@@ -159,23 +136,10 @@ fn conditional<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, word: u16, cyc
     }
 }
 
-/// Format 2: ADD/SUB with a 3-bit register or immediate second operand.
-fn add_sub_3bit(cpu: &mut Cpu, opcode: u32) {
-    let rd = (opcode & 7) as usize;
-    let rs = (opcode >> 3 & 7) as usize;
-    let operand = if opcode & 0x400 != 0 {
-        opcode >> 6 & 7
-    } else {
-        cpu.r[(opcode >> 6 & 7) as usize]
-    };
-    let value = cpu.r[rs];
-    let result = if opcode & 0x200 != 0 {
-        subtraction_flags(cpu, value, operand, value.wrapping_sub(operand));
-        value.wrapping_sub(operand)
-    } else {
-        addition_flags(cpu, value, operand, value.wrapping_add(operand));
-        value.wrapping_add(operand)
-    };
+#[inline(always)]
+fn immediate_shift(cpu: &mut Cpu, kind: Shift, rm: usize, rd: usize, amount: u32) {
+    let (result, carry) = kind.immediate(cpu.r[rm], amount, cpu.carry());
+    logical_flags(cpu, result, carry);
     cpu.r[rd] = result;
 }
 
@@ -188,17 +152,13 @@ fn immediate_op(cpu: &mut Cpu, word: u16) {
             set_nz(cpu, immediate);
         }
         Cmp("... 01 rd:r3 immediate:u8") => {
-            subtraction_flags(cpu, cpu.r[rd], immediate, cpu.r[rd].wrapping_sub(immediate))
+            sub(cpu.r[rd], immediate, 1).set_flags(cpu);
         }
         Add("... 10 rd:r3 immediate:u8") => {
-            let result = cpu.r[rd].wrapping_add(immediate);
-            addition_flags(cpu, cpu.r[rd], immediate, result);
-            cpu.r[rd] = result;
+            cpu.r[rd] = add(cpu.r[rd], immediate, 0).set_flags(cpu);
         }
         Sub("... 11 rd:r3 immediate:u8") => {
-            let result = cpu.r[rd].wrapping_sub(immediate);
-            subtraction_flags(cpu, cpu.r[rd], immediate, result);
-            cpu.r[rd] = result;
+            cpu.r[rd] = sub(cpu.r[rd], immediate, 1).set_flags(cpu);
         }
     }
 }
@@ -213,43 +173,29 @@ fn alu(cpu: &mut Cpu, sys: &mut System, word: u16, cycles: &mut i64) {
     match word {
         And("...... 0000 ... ...") => {
             cpu.r[rd] = value & operand;
-            set_nz(cpu, value & operand);
+            set_nz(cpu, cpu.r[rd]);
         }
         Eor("...... 0001 ... ...") => {
             cpu.r[rd] = value ^ operand;
-            set_nz(cpu, value ^ operand);
+            set_nz(cpu, cpu.r[rd]);
         }
-        Lsl("...... 0010 ... ...") => register_shift(cpu, value, operand, 0, rd, cycles),
-        Lsr("...... 0011 ... ...") => register_shift(cpu, value, operand, 1, rd, cycles),
-        Asr("...... 0100 ... ...") => register_shift(cpu, value, operand, 2, rd, cycles),
-        Adc("...... 0101 ... ...") => {
-            let carry_in = cpu.cpsr >> 29 & 1;
-            let result = value.wrapping_add(operand).wrapping_add(carry_in);
-            addition_carry_flags(cpu, value, operand, carry_in, result);
-            cpu.r[rd] = result;
-        }
-        Sbc("...... 0110 ... ...") => {
-            let borrow_in = 1 - (cpu.cpsr >> 29 & 1);
-            let result = value.wrapping_sub(operand).wrapping_sub(borrow_in);
-            subtraction_carry_flags(cpu, value, operand, borrow_in, result);
-            cpu.r[rd] = result;
-        }
-        Ror("...... 0111 ... ...") => register_shift(cpu, value, operand, 3, rd, cycles),
+        Lsl("...... 0010 ... ...") => register_shift(cpu, value, operand, Shift::Lsl, rd, cycles),
+        Lsr("...... 0011 ... ...") => register_shift(cpu, value, operand, Shift::Lsr, rd, cycles),
+        Asr("...... 0100 ... ...") => register_shift(cpu, value, operand, Shift::Asr, rd, cycles),
+        Adc("...... 0101 ... ...") => cpu.r[rd] = add(value, operand, cpu.carry()).set_flags(cpu),
+        Sbc("...... 0110 ... ...") => cpu.r[rd] = sub(value, operand, cpu.carry()).set_flags(cpu),
+        Ror("...... 0111 ... ...") => register_shift(cpu, value, operand, Shift::Ror, rd, cycles),
         Tst("...... 1000 ... ...") => set_nz(cpu, value & operand),
-        Neg("...... 1001 ... ...") => {
-            let result = operand.wrapping_neg();
-            subtraction_flags(cpu, 0, operand, result);
-            cpu.r[rd] = result;
-        }
+        Neg("...... 1001 ... ...") => cpu.r[rd] = sub(0, operand, 1).set_flags(cpu),
         Cmp("...... 1010 ... ...") => {
-            subtraction_flags(cpu, value, operand, value.wrapping_sub(operand))
+            sub(value, operand, 1).set_flags(cpu);
         }
         Cmn("...... 1011 ... ...") => {
-            addition_flags(cpu, value, operand, value.wrapping_add(operand))
+            add(value, operand, 0).set_flags(cpu);
         }
         Orr("...... 1100 ... ...") => {
             cpu.r[rd] = value | operand;
-            set_nz(cpu, value | operand);
+            set_nz(cpu, cpu.r[rd]);
         }
         Mul("...... 1101 ... ...") => {
             *cycles += sys.multiply_stall(cpu, multiply_wait(value, true));
@@ -260,37 +206,28 @@ fn alu(cpu: &mut Cpu, sys: &mut System, word: u16, cycles: &mut i64) {
         }
         Bic("...... 1110 ... ...") => {
             cpu.r[rd] = value & !operand;
-            set_nz(cpu, value & !operand);
+            set_nz(cpu, cpu.r[rd]);
         }
         Mvn("...... 1111 ... ...") => {
             cpu.r[rd] = !operand;
-            set_nz(cpu, !operand);
+            set_nz(cpu, cpu.r[rd]);
         }
     }
 }
 
 /// Register-specified shifts cost one internal cycle and only touch the carry
 /// when the shift amount is non-zero.
+#[inline(always)]
 fn register_shift(
     cpu: &mut Cpu,
     value: u32,
     amount_register: u32,
-    kind: u32,
+    kind: Shift,
     rd: usize,
     cycles: &mut i64,
 ) {
     *cycles += 1;
-    let amount = amount_register & 0xFF;
-    let (result, carry) = if amount == 0 {
-        (value, cpu.cpsr >> 29 & 1)
-    } else {
-        match kind {
-            0 => shift_lsl(value, amount),
-            1 => shift_lsr(value, amount),
-            2 => shift_asr(value, amount),
-            _ => shift_ror(value, amount),
-        }
-    };
+    let (result, carry) = kind.register(value, amount_register, cpu.carry());
     logical_flags(cpu, result, carry);
     cpu.r[rd] = result;
 }
@@ -307,8 +244,7 @@ fn high_register(cpu: &mut Cpu, sys: &mut System, word: u16, cycles: &mut i64) {
             }
         }
         Cmp("...... 01 . rm:r4 ...") => {
-            let result = cpu.r[rd].wrapping_sub(cpu.r[rm]);
-            subtraction_flags(cpu, cpu.r[rd], cpu.r[rm], result);
+            sub(cpu.r[rd], cpu.r[rm], 1).set_flags(cpu);
         }
         Mov("...... 10 . rm:r4 ...") => {
             cpu.r[rd] = cpu.r[rm];
@@ -658,7 +594,7 @@ fn ram_poll(cpu: &mut Cpu, sys: &mut System, target: u32) -> Option<([u32; 8], u
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arm::{MODE_SYSTEM, MODE_UNDEFINED};
+    use crate::arm::{FLAG_C, FLAG_N, FLAG_V, FLAG_Z, MODE_SYSTEM, MODE_UNDEFINED};
 
     const CODE: u32 = 0x0300_1000;
 
@@ -668,6 +604,51 @@ mod tests {
         cpu.set_execution_mode(true);
         cpu.jump(sys, CODE);
         cpu
+    }
+
+    #[test]
+    fn thumb_alu_flags_writeback_and_internal_cycles() {
+        let mut sys = System::new(vec![]);
+        // All ops use r0 and r1. Initial C is clear and V is set.
+        for (op, lhs, rhs, value, flags, cycles) in [
+            (0x4148, 1, u32::MAX, 0, FLAG_Z | FLAG_C, 1), // ADC
+            (0x4188, 0, u32::MAX, 0, FLAG_Z, 1),          // SBC, full-width borrow
+            (0x4248, 1, 0x8000_0000, 0x8000_0000, FLAG_N | FLAG_V, 1), // NEG
+            (0x42c8, 0x7fff_ffff, 1, 0x7fff_ffff, FLAG_N | FLAG_V, 1), // CMN
+            (
+                0x41c8,
+                0x8000_0000,
+                32,
+                0x8000_0000,
+                FLAG_N | FLAG_C | FLAG_V,
+                2,
+            ), // ROR
+            (0x4088, 3, 256, 3, FLAG_V, 2),               // LSL, low byte zero
+            (0x4348, 0x10000, 0x10000, 0, FLAG_Z | FLAG_V, 4), // MUL
+        ] {
+            let mut cpu = instruction(&mut sys, op);
+            cpu.cpsr = (cpu.cpsr & !FLAG_C) | FLAG_V;
+            cpu.r[0] = lhs;
+            cpu.r[1] = rhs;
+            step(&mut cpu, &mut sys);
+            assert_eq!(
+                (cpu.r[0], cpu.cpsr & 0xf000_0000, cpu.cycles),
+                (value, flags, cycles),
+                "{op:04x}"
+            );
+        }
+    }
+
+    #[test]
+    fn lsl_zero_preserves_carry_independently_of_mode_bits() {
+        let mut sys = System::new(vec![]);
+        for carry in [0, FLAG_C] {
+            let mut cpu = instruction(&mut sys, 0x0008); // lsls r0,r1,#0
+            cpu.r[1] = 7;
+            cpu.cpsr = (cpu.cpsr & !FLAG_C) | carry;
+            step(&mut cpu, &mut sys);
+            assert_eq!((cpu.r[0], cpu.cpsr & FLAG_C, cpu.cycles), (7, carry, 1));
+        }
     }
 
     #[test]

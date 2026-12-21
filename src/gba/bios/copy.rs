@@ -66,7 +66,7 @@ pub(crate) fn repeat_video_copy(cpu: &mut Cpu, sys: &mut System) {
         }
     }
     let compared = dest + bytes - stride;
-    subtraction_flags(cpu, compared, end, compared.wrapping_sub(end));
+    subtraction_flags(cpu, compared, end);
     cpu.r[src] += bytes;
     cpu.r[dst] += bytes;
     cpu.cycles += count * period;
@@ -113,7 +113,7 @@ pub(crate) fn repeat_ram_fill(cpu: &mut Cpu, sys: &mut System) {
         }
     }
     let compared = dest + bytes - 32;
-    subtraction_flags(cpu, compared, end, compared.wrapping_sub(end));
+    subtraction_flags(cpu, compared, end);
     cpu.r[1] += bytes;
     cpu.cycles += count * period;
 }

@@ -6,12 +6,9 @@
 //! a sequential fetch of the target region.
 
 use super::ops::{
-    addition_carry_flags, addition_flags, arm_immediate, arm_shifted_operand, logical_flags,
-    set_nz, subtraction_carry_flags, subtraction_flags,
+    AluResult, Shift, add, arm_immediate, arm_shifted_operand, logical, set_long_nz, set_nz, sub,
 };
-use super::{
-    Cpu, FLAG_C, LR, MODE_SYSTEM, MODE_USER, PC, PSR_F, PSR_I, PSR_T, advance_pipeline, opcode,
-};
+use super::{Cpu, LR, MODE_SYSTEM, MODE_USER, PC, PSR_F, PSR_I, PSR_T, advance_pipeline, opcode};
 use crate::gba::{Block, System};
 use retroflux_cpu::decoder;
 
@@ -150,7 +147,7 @@ fn run_iwram(cpu: &mut Cpu, sys: &mut System) {
                 }
                 // Common flag-preserving operations bypass the full ALU.
                 0x08 if op & 0x10 == 0 && rd != PC => {
-                    let m = arm_shifted_operand(cpu, op, cpu.cpsr >> 29 & 1).0;
+                    let m = arm_shifted_operand(cpu, op, cpu.carry()).0;
                     cpu.r[rd] = cpu.r[rn].wrapping_add(m);
                 }
                 0x28 if rd != PC => cpu.r[rd] = cpu.r[rn].wrapping_add(arm_immediate(op)),
@@ -197,12 +194,12 @@ fn run_iwram(cpu: &mut Cpu, sys: &mut System) {
 /// self-modifying code. Every taken branch restores this same pipeline.
 #[inline(never)]
 fn repeat_countdown(cpu: &mut Cpu, sys: &System) {
-    let sub = cpu.prefetch[0];
-    let rd = (sub >> 12 & 15) as usize;
-    if sub >> 20 != 0xe25 || rd == PC || rd != (sub >> 16 & 15) as usize {
+    let opcode = cpu.prefetch[0];
+    let rd = (opcode >> 12 & 15) as usize;
+    if opcode >> 20 != 0xe25 || rd == PC || rd != (opcode >> 16 & 15) as usize {
         return;
     }
-    let step = arm_immediate(sub);
+    let step = arm_immediate(opcode);
     let (nonseq, seq) = sys.code_waits(cpu);
     // Two sequential advances, then the non-sequential/sequential refill.
     let period = 4 + nonseq + 3 * seq;
@@ -217,7 +214,7 @@ fn repeat_countdown(cpu: &mut Cpu, sys: &System) {
         #[cfg(feature = "profile")]
         crate::profile::add(crate::profile::Counter::ArmCountdown, count as u64);
         let result = cpu.r[rd] - count as u32 * step;
-        subtraction_flags(cpu, result + step, step, result);
+        sub(result + step, step, 1).set_flags(cpu);
         cpu.r[rd] = result;
         cpu.cycles += count * period;
     }
@@ -297,7 +294,7 @@ fn arithmetic(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
     }
     let rd = (opcode >> 12 & 0xF) as usize;
     let rn = (opcode >> 16 & 0xF) as usize;
-    let carry_in = cpu.cpsr >> 29 & 1;
+    let carry_in = cpu.carry();
     let (operand, shifter_carry) = arm_shifted_operand(cpu, opcode, carry_in);
     let mut n = cpu.r[rn];
     if rn == PC && register_shift {
@@ -306,89 +303,47 @@ fn arithmetic(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
     let kind = (opcode >> 21 & 0xF) as u8;
     // Test operations set flags without an S bit.
     let set_flags = opcode & 0x10_0000 != 0 || matches!(kind, 0x8..=0xB);
-    let (result, flags) = alu(kind, n, operand, carry_in);
+    let result = alu(kind, n, operand, carry_in, shifter_carry, cpu.cpsr);
     if set_flags {
         if rd == PC && has_spsr(cpu) {
             cpu.cpsr = cpu.spsr;
             cpu.read_cpsr(sys);
         } else {
-            apply_flags(cpu, flags, n, operand, result, shifter_carry, carry_in);
+            result.set_flags(cpu);
         }
     }
     if matches!(kind, 0x8..=0xB) {
         return;
     }
     if rd == PC {
-        cpu.r[PC] = result;
-        *cycles += cpu.write_pc(sys, result);
+        cpu.r[PC] = result.value;
+        *cycles += cpu.write_pc(sys, result.value);
     } else {
-        cpu.r[rd] = result;
+        cpu.r[rd] = result.value;
     }
-}
-
-/// ALU output plus the flag category the operation produces.
-#[derive(Clone, Copy)]
-enum Flags {
-    Logical,
-    Add,
-    Sub,
-    ReverseSub,
-    AddCarry,
-    SubCarry,
-    ReverseSubCarry,
 }
 
 #[decoder(8)]
 #[inline(always)]
-fn alu(kind: u8, n: u32, operand: u32, carry_in: u32) -> (u32, Flags) {
-    let borrow_in = 1 - carry_in;
+fn alu(kind: u8, n: u32, operand: u32, carry: u32, shifter_carry: u32, cpsr: u32) -> AluResult {
+    let logic = |value| logical(value, shifter_carry, cpsr);
     match kind {
-        And(".... 0000") => (n & operand, Flags::Logical),
-        Eor(".... 0001") => (n ^ operand, Flags::Logical),
-        Sub(".... 0010") => (n.wrapping_sub(operand), Flags::Sub),
-        Rsb(".... 0011") => (operand.wrapping_sub(n), Flags::ReverseSub),
-        Add(".... 0100") => (n.wrapping_add(operand), Flags::Add),
-        Adc(".... 0101") => (
-            n.wrapping_add(operand).wrapping_add(carry_in),
-            Flags::AddCarry,
-        ),
-        Sbc(".... 0110") => (
-            n.wrapping_sub(operand).wrapping_sub(borrow_in),
-            Flags::SubCarry,
-        ),
-        Rsc(".... 0111") => (
-            operand.wrapping_sub(n).wrapping_sub(borrow_in),
-            Flags::ReverseSubCarry,
-        ),
-        Tst(".... 1000") => (n & operand, Flags::Logical),
-        Teq(".... 1001") => (n ^ operand, Flags::Logical),
-        Cmp(".... 1010") => (n.wrapping_sub(operand), Flags::Sub),
-        Cmn(".... 1011") => (n.wrapping_add(operand), Flags::Add),
-        Orr(".... 1100") => (n | operand, Flags::Logical),
-        Mov(".... 1101") => (operand, Flags::Logical),
-        Bic(".... 1110") => (n & !operand, Flags::Logical),
-        Mvn(".... 1111") => (!operand, Flags::Logical),
-    }
-}
-
-#[inline(always)]
-fn apply_flags(
-    cpu: &mut Cpu,
-    flags: Flags,
-    n: u32,
-    operand: u32,
-    result: u32,
-    shifter_carry: u32,
-    carry_in: u32,
-) {
-    match flags {
-        Flags::Logical => logical_flags(cpu, result, shifter_carry),
-        Flags::Add => addition_flags(cpu, n, operand, result),
-        Flags::Sub => subtraction_flags(cpu, n, operand, result),
-        Flags::ReverseSub => subtraction_flags(cpu, operand, n, result),
-        Flags::AddCarry => addition_carry_flags(cpu, n, operand, carry_in, result),
-        Flags::SubCarry => subtraction_carry_flags(cpu, n, operand, 1 - carry_in, result),
-        Flags::ReverseSubCarry => subtraction_carry_flags(cpu, operand, n, 1 - carry_in, result),
+        And(".... 0000") => logic(n & operand),
+        Eor(".... 0001") => logic(n ^ operand),
+        Sub(".... 0010") => sub(n, operand, 1),
+        Rsb(".... 0011") => sub(operand, n, 1),
+        Add(".... 0100") => add(n, operand, 0),
+        Adc(".... 0101") => add(n, operand, carry),
+        Sbc(".... 0110") => sub(n, operand, carry),
+        Rsc(".... 0111") => sub(operand, n, carry),
+        Tst(".... 1000") => logic(n & operand),
+        Teq(".... 1001") => logic(n ^ operand),
+        Cmp(".... 1010") => sub(n, operand, 1),
+        Cmn(".... 1011") => add(n, operand, 0),
+        Orr(".... 1100") => logic(n | operand),
+        Mov(".... 1101") => logic(operand),
+        Bic(".... 1110") => logic(n & !operand),
+        Mvn(".... 1111") => logic(!operand),
     }
 }
 
@@ -436,6 +391,7 @@ fn write_status(cpu: &mut Cpu, sys: &mut System, opcode: u32, operand: u32) {
 const THUMB_NOP: u32 = 0x46C0;
 
 /// 1..=4 internal cycles depending on the multiplier operand's leading bits.
+#[inline(always)]
 pub fn multiply_wait(rs: u32, signed: bool) -> i64 {
     let significant = if signed && (rs as i32) < 0 { !rs } else { rs };
     i64::from(4 - (significant.leading_zeros() / 8).min(3))
@@ -491,8 +447,7 @@ fn multiply_long(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64)
             hi as u32
         };
         if opcode & 0x0010_0000 != 0 {
-            set_nz(cpu, cpu.r[rd] | cpu.r[rd_hi]);
-            cpu.cpsr = cpu.cpsr & !(1 << 31) | cpu.r[rd_hi] & 0x8000_0000;
+            set_long_nz(cpu, cpu.r[rd], cpu.r[rd_hi]);
         }
         *cycles += multiply_stall(sys, cpu, wait);
     }
@@ -506,19 +461,13 @@ fn addressing(cpu: &Cpu, opcode: u32, offset: u32) -> (u32, u32, bool) {
     (cpu.r[rn], offset, subtract)
 }
 
+#[inline(always)]
 fn scaled_offset(cpu: &Cpu, opcode: u32) -> u32 {
     let rm = (opcode & 0xF) as usize;
     let amount = opcode >> 7 & 0x1F;
-    let value = cpu.r[rm];
-    match (opcode >> 5 & 3, amount) {
-        (0, _) => value << amount,
-        (1, 0) => 0,
-        (1, _) => value >> amount,
-        (2, 0) => (value as i32 >> 31) as u32,
-        (2, _) => ((value as i32) >> amount) as u32,
-        (_, 0) => (cpu.cpsr & FLAG_C) << 31 | value >> 1,
-        _ => value.rotate_right(amount),
-    }
+    Shift::from_bits(opcode >> 5 & 3)
+        .immediate(cpu.r[rm], amount, cpu.carry())
+        .0
 }
 
 fn effective_address(base: u32, offset: u32, subtract: bool) -> u32 {
@@ -701,7 +650,7 @@ fn block_transfer(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::arm::{FLAG_N, MODE_UNDEFINED};
+    use crate::arm::{FLAG_C, FLAG_N, FLAG_V, FLAG_Z, MODE_UNDEFINED};
 
     const CODE: u32 = 0x0300_0000;
 
@@ -710,6 +659,107 @@ mod tests {
         sys.write32(&mut cpu, CODE, op);
         cpu.jump(sys, CODE);
         cpu
+    }
+
+    #[test]
+    fn arithmetic_uses_input_carry_not_shifter_carry() {
+        let mut sys = System::new(vec![]);
+        // r2 <- r0 op (r1 LSL #1); shifting zero clears the shifter carry.
+        for (op, lhs, carry, value, flags) in [
+            (
+                0xe0b0_2081,
+                0x7fff_ffff,
+                FLAG_C,
+                0x8000_0000,
+                FLAG_N | FLAG_V,
+            ), // ADCS
+            (0xe0d0_2081, 0x8000_0000, 0, 0x7fff_ffff, FLAG_C | FLAG_V), // SBCS
+            (0xe0f0_2081, u32::MAX, 0, 0, FLAG_Z),                       // RSCS: 0 - MAX - 1
+            (0xe0f0_2081, 1, FLAG_C, u32::MAX, FLAG_N),
+            (0xe0a0_2081, u32::MAX, FLAG_C, 0, FLAG_C), // ADC keeps NZCV
+        ] {
+            let mut cpu = instruction(&mut sys, op);
+            cpu.cpsr = MODE_SYSTEM | carry;
+            cpu.r[0] = lhs;
+            cpu.r[1] = 0;
+            step(&mut cpu, &mut sys);
+            assert_eq!(
+                (cpu.r[2], cpu.cpsr, cpu.cycles),
+                (value, MODE_SYSTEM | flags, 1),
+                "{op:08x}"
+            );
+        }
+    }
+
+    #[test]
+    fn register_shift_reads_advanced_pc_and_costs_one_cycle_even_at_zero() {
+        let mut sys = System::new(vec![]);
+        // ADDS r2,pc,pc,LSL r1. Both PC operands are instruction + 12.
+        for (rs, expected) in [(256, 2 * (CODE + 12)), (32, CODE + 12)] {
+            let mut cpu = instruction(&mut sys, 0xe09f_211f);
+            cpu.r[1] = rs;
+            step(&mut cpu, &mut sys);
+            assert_eq!((cpu.r[2], cpu.r[PC], cpu.cycles), (expected, CODE + 8, 2));
+            assert_eq!(cpu.cpsr, MODE_SYSTEM);
+        }
+    }
+
+    #[test]
+    fn flags_control_the_next_instruction_before_its_register_shift() {
+        let mut sys = System::new(vec![]);
+        // CMP r0,#1; MOVLT r2,r0,LSL r1. INT_MIN - 1 wraps positive with V set.
+        for (lhs, expected, cycles) in [(0x8000_0000, 0, 3), (1, 7, 2)] {
+            let mut cpu = Cpu::new();
+            sys.write32(&mut cpu, CODE, 0xe350_0001);
+            sys.write32(&mut cpu, CODE + 4, 0xb1a0_2110);
+            cpu.jump(&mut sys, CODE);
+            cpu.r[0] = lhs;
+            cpu.r[1] = 1;
+            cpu.r[2] = 7;
+            step(&mut cpu, &mut sys);
+            step(&mut cpu, &mut sys);
+            assert_eq!((cpu.r[2], cpu.cycles), (expected, cycles));
+        }
+    }
+
+    #[test]
+    fn long_multiply_sets_nz_from_both_halves_and_preserves_cv() {
+        let mut sys = System::new(vec![]);
+        for (op, lo, hi, nz, cycles) in [
+            (0xe093_2190, u32::MAX, 0, 0, 3),             // UMULLS
+            (0xe0d3_2190, u32::MAX, u32::MAX, FLAG_N, 3), // SMULLS
+            (0xe0b3_2190, 0, 1, 0, 4),                    // UMLALS: carry from low word
+            (0xe0f3_2190, 0, 0, FLAG_Z, 4),               // SMLALS: -1 + 1
+        ] {
+            let mut cpu = instruction(&mut sys, op);
+            cpu.cpsr |= FLAG_V | FLAG_N | FLAG_Z;
+            cpu.r[0] = u32::MAX;
+            cpu.r[1] = 1;
+            cpu.r[2] = 1;
+            cpu.r[3] = 0;
+            step(&mut cpu, &mut sys);
+            assert_eq!(
+                (cpu.r[2], cpu.r[3], cpu.cycles),
+                (lo, hi, cycles),
+                "{op:08x}"
+            );
+            assert_eq!(cpu.cpsr, MODE_SYSTEM | FLAG_C | FLAG_V | nz, "{op:08x}");
+        }
+    }
+
+    #[test]
+    fn scaled_rrx_uses_carry_without_changing_it() {
+        let mut sys = System::new(vec![]);
+        // ldr r2,[r0,r1,rrx]!; C provides bit 31 of the offset.
+        let mut cpu = instruction(&mut sys, 0xe7b0_2061);
+        cpu.r[0] = CODE | 0x8000_0000;
+        cpu.r[1] = 0x200;
+        sys.write32(&mut cpu, CODE + 0x100, 42);
+        step(&mut cpu, &mut sys);
+        assert_eq!(
+            (cpu.r[0], cpu.r[2], cpu.cpsr & FLAG_C),
+            (CODE + 0x100, 42, FLAG_C)
+        );
     }
 
     #[test]
