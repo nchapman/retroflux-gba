@@ -48,41 +48,80 @@ pub(super) fn run_step<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System) {
     #[cfg(feature = "profile")]
     crate::profile::add(crate::profile::Counter::ArmDispatch, 1);
     let opcode = opcode(cpu);
-    let cycles = prefetch_cycles(sys, cpu);
+    let mut cycles = prefetch_cycles(sys, cpu);
     advance_pipeline(cpu, sys);
-    let condition = (opcode >> 28) as u8;
-    if condition != 0xE && !cpu.condition(condition) {
-        cpu.cycles += cycles;
-        return;
+    if passes(cpu, opcode) {
+        dispatch::<FOLD>(cpu, sys, opcode, &mut cycles, None);
     }
-    execute::<FOLD>(cpu, sys, opcode, cycles);
+    cpu.cycles += cycles;
 }
 
 #[inline(always)]
-fn execute<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, opcode: u32, mut cycles: i64) {
-    dispatch::<FOLD>(cpu, sys, opcode, &mut cycles);
-    cpu.cycles += cycles;
+fn passes(cpu: &Cpu, opcode: u32) -> bool {
+    let condition = (opcode >> 28) as u8;
+    condition == 14 || cpu.condition(condition)
+}
+
+/// IWRAM alone can defer publishing the queue and the instruction's start
+/// time. PC is already advanced, so register operands see instruction + 8.
+#[derive(Clone, Copy)]
+struct Pending {
+    next: u32,
+    start: i64,
+}
+
+#[derive(PartialEq)]
+enum Completion {
+    Sequential,
+    Published,
+}
+
+#[inline(always)]
+fn publish(cpu: &mut Cpu, sys: &System, pending: Option<Pending>) {
+    if let Some(pending) = pending {
+        cpu.prefetch = [pending.next, sys.fetch(cpu, cpu.r[PC])];
+        cpu.cycles = pending.start;
+    }
 }
 
 #[decoder(32)]
 #[inline(always)]
-fn dispatch<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
+fn dispatch<const FOLD: bool>(
+    cpu: &mut Cpu,
+    sys: &mut System,
+    opcode: u32,
+    cycles: &mut i64,
+    pending: Option<Pending>,
+) -> Completion {
     match opcode {
-        Register(".... 000 ..... .... .... .... .... ....") => {
-            register_group(cpu, sys, opcode, cycles)
-        }
-        Immediate(".... 001 ..... .... .... .... .... ....") => {
-            data_processing(cpu, sys, opcode, cycles)
+        Data(".... 00 ...... .... .... .... .... ....") => {
+            data_group(cpu, sys, opcode, cycles, pending)
         }
         Single(".... 01 ...... rn:r4 rd:r4 .... .... ....") => {
-            single_transfer::<false>(cpu, sys, opcode, rn, rd, cycles)
+            publish(cpu, sys, pending);
+            single_transfer::<false>(cpu, sys, opcode, rn, rd, cycles);
+            Completion::Published
         }
         BlockTransfer(".... 100 before:bool up:bool .. load:bool rn:r4 list:u16") => {
+            publish(cpu, sys, pending);
             let block = Block { load, before, up };
-            block_transfer(cpu, sys, opcode, rn, list as u16, block, cycles)
+            block_transfer(cpu, sys, opcode, rn, list as u16, block, cycles);
+            Completion::Published
         }
-        Branch(".... 101 ..... .... .... .... .... ....") => {
-            *cycles += branch(cpu, sys, opcode);
+        Branch(".... 101 link:bool offset:s24") => {
+            let target = cpu.r[PC].wrapping_add(offset << 2);
+            // A local branch replaces both slots without observing either.
+            if let Some(pending) = pending
+                && target >> 24 == 3
+            {
+                cpu.cycles = pending.start;
+            } else {
+                publish(cpu, sys, pending);
+            }
+            if link {
+                cpu.r[LR] = cpu.r[PC].wrapping_sub(4);
+            }
+            *cycles += cpu.refill(sys, target);
             // Publish the full charge before probing the next iteration.
             cpu.cycles += std::mem::take(cycles);
             if FOLD && matches!(cpu.prefetch[1], 0x8aff_fffd | 0x1aff_fffd) {
@@ -92,27 +131,16 @@ fn dispatch<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycl
             } else if FOLD && opcode == 0xbaff_fffc && cpu.active_region == 0 {
                 crate::gba::bios::repeat_ram_fill(cpu, sys);
             }
+            Completion::Published
         }
-        CoprocessorTransfer(".... 110 ..... .... .... .... .... ....") => {}
-        CoprocessorOperation(".... 1110 .... .... .... .... .... ....") => {}
-        Swi(".... 1111 number:b8 .... .... .... ....") => sys.swi(cpu, number),
+        CoprocessorTransfer(".... 110 ..... .... .... .... .... ....") => Completion::Sequential,
+        CoprocessorOperation(".... 1110 .... .... .... .... .... ....") => Completion::Sequential,
+        Swi(".... 1111 number:b8 .... .... .... ....") => {
+            publish(cpu, sys, pending);
+            sys.swi(cpu, number);
+            Completion::Published
+        }
     }
-}
-
-// MUL only (no accumulate, long result or flag update).
-fn plain_mul(op: u32) -> bool {
-    op & 0x0ff0_00f0 == 0x90
-}
-
-/// An ordinary MUL in IWRAM has no fetch waits or cartridge prefetch stall.
-fn iwram_mul(cpu: &mut Cpu, op: u32) -> i64 {
-    let rd = (op >> 16 & 15) as usize;
-    if rd == PC {
-        return 0;
-    }
-    let rs = cpu.r[(op >> 8 & 15) as usize];
-    cpu.r[rd] = rs.wrapping_mul(cpu.r[(op & 15) as usize]);
-    multiply_wait(rs, true)
 }
 
 /// Keep the pipeline local through IWRAM arithmetic. Materialize it before
@@ -127,64 +155,22 @@ fn run_iwram(cpu: &mut Cpu, sys: &mut System) {
     while cycles < cpu.next_event && cpu.active_region == 3 && !cpu.thumb() {
         #[cfg(feature = "profile")]
         crate::profile::arm_iwram();
-        let rd = (op >> 12 & 15) as usize;
-        let rn = (op >> 16 & 15) as usize;
         pc = pc.wrapping_add(4);
         cpu.r[PC] = pc;
-        let cond = (op >> 28) as u8;
-        if cond == 14 || cpu.condition(cond) {
-            match op >> 20 & 255 {
-                0 if plain_mul(op) => cycles += iwram_mul(cpu, op),
-                // A direct branch replaces both slots. Skip the discarded sequential
-                // fetch and keep the refill in this loop for local IWRAM targets.
-                0xa0..=0xbf if branch_target(pc, op) >> 24 == 3 => {
-                    cycles += 1 + branch(cpu, sys, op);
-                    if matches!(cpu.prefetch[1], 0x8aff_fffd | 0x1aff_fffd) {
-                        cpu.cycles = cycles;
-                        repeat_countdown(cpu, sys);
-                        cycles = cpu.cycles;
-                    }
-                    pc = cpu.r[PC];
-                    [op, next] = cpu.prefetch;
-                    continue;
-                }
-                // Common flag-preserving operations bypass the full ALU.
-                0x08 if op & 0x10 == 0 && rd != PC => {
-                    let m = arm_shifted_operand(cpu, op, cpu.carry()).0;
-                    cpu.r[rd] = cpu.r[rn].wrapping_add(m);
-                }
-                0x28 if rd != PC => cpu.r[rd] = cpu.r[rn].wrapping_add(arm_immediate(op)),
-                0x38 if rd != PC => cpu.r[rd] = cpu.r[rn] | arm_immediate(op),
-                0x3a if rd != PC => cpu.r[rd] = arm_immediate(op),
-                0x3c if rd != PC => cpu.r[rd] = cpu.r[rn] & !arm_immediate(op),
-                // Exclude register shifts, special encodings (BX, PSR) and PC writes.
-                0x00..=0x3f
-                    if op & 0x0200_0010 != 0x10 && op & 0x0190_0000 != 0x0100_0000 && rd != PC =>
-                {
-                    arithmetic(cpu, sys, op, &mut cycles);
-                }
-                _ => {
-                    cpu.prefetch = [next, sys.fetch(cpu, pc)];
-                    cpu.cycles = cycles;
-                    // Specialize ordinary transfers without PC writeback or refill.
-                    let mut elapsed = 1;
-                    if op & 0x0c00_0000 == 0x0400_0000 && rn != PC && rd != PC {
-                        single_transfer::<false>(cpu, sys, op, rn, rd, &mut elapsed);
-                        cpu.cycles += elapsed;
-                    } else if op & 0x0e00_0090 == 0x90 && op & 0x60 != 0 && rn != PC && rd != PC {
-                        single_transfer::<true>(cpu, sys, op, rn, rd, &mut elapsed);
-                        cpu.cycles += elapsed;
-                    } else {
-                        execute::<true>(cpu, sys, op, 1);
-                    }
-                    pc = cpu.r[PC];
-                    [op, next] = cpu.prefetch;
-                    cycles = cpu.cycles;
-                    continue;
-                }
-            }
+        let mut elapsed = 1;
+        let pending = Pending {
+            next,
+            start: cycles,
+        };
+        if passes(cpu, op)
+            && dispatch::<true>(cpu, sys, op, &mut elapsed, Some(pending)) == Completion::Published
+        {
+            pc = cpu.r[PC];
+            [op, next] = cpu.prefetch;
+            cycles = cpu.cycles + elapsed;
+            continue;
         }
-        cycles += 1;
+        cycles += elapsed;
         op = next;
         next = sys.fetch(cpu, pc);
     }
@@ -226,15 +212,39 @@ fn repeat_countdown(cpu: &mut Cpu, sys: &System) {
 /// Only register forms reserve bit 7 + bit 4 for non-ALU operations.
 #[decoder(32)]
 #[inline(always)]
-fn register_group(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
+fn data_group(
+    cpu: &mut Cpu,
+    sys: &mut System,
+    opcode: u32,
+    cycles: &mut i64,
+    pending: Option<Pending>,
+) -> Completion {
     match opcode {
+        Immediate(".... 001 ..... .... .... .... .... ....") => {
+            data_processing(cpu, sys, opcode, cycles, pending)
+        }
         ImmediateShift(".... 000 ..... .... .... .... ...0 ....") => {
-            data_processing(cpu, sys, opcode, cycles)
+            data_processing(cpu, sys, opcode, cycles, pending)
         }
         RegisterShift(".... 000 ..... .... .... .... 0..1 ....") => {
-            data_processing(cpu, sys, opcode, cycles)
+            data_processing(cpu, sys, opcode, cycles, pending)
         }
-        Multiply(".... 000 00... .... .... .... 1001 ....") => multiply(cpu, sys, opcode, cycles),
+        Multiply(".... 000 00... .... .... .... 1001 ....") => {
+            multiply(cpu, sys, opcode, cycles, pending.is_some());
+            Completion::Sequential
+        }
+        _ => {
+            publish(cpu, sys, pending);
+            special(cpu, sys, opcode, cycles);
+            Completion::Published
+        }
+    }
+}
+
+#[decoder(32)]
+#[inline(always)]
+fn special(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
+    match opcode {
         MultiplyLong(".... 000 01... .... .... .... 1001 ....") => {
             multiply_long(cpu, sys, opcode, cycles)
         }
@@ -254,12 +264,30 @@ fn register_group(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64
 
 #[decoder(32)]
 #[inline(always)]
-fn data_processing(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
+fn data_processing(
+    cpu: &mut Cpu,
+    sys: &mut System,
+    opcode: u32,
+    cycles: &mut i64,
+    pending: Option<Pending>,
+) -> Completion {
     match opcode {
         TestWithoutS(".... ... 10..0 .... .... .... .... ....") => {
-            test_space(cpu, sys, opcode, cycles)
+            publish(cpu, sys, pending);
+            test_space(cpu, sys, opcode, cycles);
+            Completion::Published
         }
-        _ => arithmetic(cpu, sys, opcode, cycles),
+        // Specialize the value-only ALU for ADD, ORR, MOV, BIC and the other
+        // S-clear writes without maintaining a second set of calculations.
+        LowWrite(".... ... 0...0 .... .... .... .... ....") => {
+            arithmetic::<false>(cpu, sys, opcode, cycles, pending)
+        }
+        HighWrite(".... ... 11..0 .... .... .... .... ....") => {
+            arithmetic::<false>(cpu, sys, opcode, cycles, pending)
+        }
+        SetFlags(".... ... ....1 .... .... .... .... ....") => {
+            arithmetic::<true>(cpu, sys, opcode, cycles, pending)
+        }
     }
 }
 
@@ -277,7 +305,10 @@ fn test_space(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
         MsrRegister(".... 00010 .10 .... 1111 .... .... ....") => {
             register_status(cpu, sys, opcode, cycles)
         }
-        _ => arithmetic(cpu, sys, opcode, cycles),
+        _ => {
+            // TST, TEQ, CMP and CMN still set flags with S clear.
+            arithmetic::<true>(cpu, sys, opcode, cycles, None);
+        }
     }
 }
 
@@ -292,7 +323,13 @@ fn register_status(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i6
 }
 
 #[inline(always)]
-fn arithmetic(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
+fn arithmetic<const FLAGS: bool>(
+    cpu: &mut Cpu,
+    sys: &mut System,
+    opcode: u32,
+    cycles: &mut i64,
+    pending: Option<Pending>,
+) -> Completion {
     let register_shift = opcode & 0x0200_0010 == 0x0000_0010;
     if register_shift {
         *cycles += 1;
@@ -306,25 +343,28 @@ fn arithmetic(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
         n = n.wrapping_add(4);
     }
     let kind = (opcode >> 21 & 0xF) as u8;
-    // Test operations set flags without an S bit.
-    let set_flags = opcode & 0x10_0000 != 0 || matches!(kind, 0x8..=0xB);
     let result = alu(kind, n, operand, carry_in, shifter_carry, cpu.cpsr);
-    if set_flags {
+    // Publish before restoring the exception bank and re-testing IRQs.
+    if rd == PC {
+        publish(cpu, sys, pending);
+    }
+    if FLAGS {
         if rd == PC && has_spsr(cpu) {
-            cpu.cpsr = cpu.spsr;
-            cpu.read_cpsr(sys);
+            cpu.restore_spsr(sys);
         } else {
             result.set_flags(cpu);
         }
     }
-    if matches!(kind, 0x8..=0xB) {
-        return;
+    if !FLAGS || !matches!(kind, 0x8..=0xB) {
+        cpu.r[rd] = result.value;
+        if rd == PC {
+            *cycles += cpu.write_pc(sys, result.value);
+        }
     }
     if rd == PC {
-        cpu.r[PC] = result.value;
-        *cycles += cpu.write_pc(sys, result.value);
+        Completion::Published
     } else {
-        cpu.r[rd] = result.value;
+        Completion::Sequential
     }
 }
 
@@ -382,6 +422,8 @@ fn write_status(cpu: &mut Cpu, sys: &mut System, opcode: u32, operand: u32) {
     }
     cpu.read_cpsr(sys);
     if cpu.thumb() {
+        // MSR installs T without a refill, so expose both halfword offsets here.
+        cpu.active_mask |= 2;
         // A Thumb NOP separates the state change from the Thumb stream.
         cpu.prefetch[0] = THUMB_NOP;
         cpu.prefetch[1] &= 0xFFFF;
@@ -402,7 +444,8 @@ pub fn multiply_wait(rs: u32, signed: bool) -> i64 {
     i64::from(4 - (significant.leading_zeros() / 8).min(3))
 }
 
-fn multiply(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
+#[inline(always)]
+fn multiply(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64, iwram: bool) {
     let rd = (opcode >> 16 & 0xF) as usize;
     let rs = (opcode >> 8 & 0xF) as usize;
     let rm = (opcode & 0xF) as usize;
@@ -410,7 +453,12 @@ fn multiply(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
     if rd != PC {
         let accumulate = opcode & 0x0020_0000 != 0;
         let wait = multiply_wait(cpu.r[rs], true) + i64::from(accumulate);
-        *cycles += multiply_stall(sys, cpu, wait);
+        // No cartridge prefetch stall or code-region adjustment in IWRAM.
+        *cycles += if iwram {
+            wait
+        } else {
+            multiply_stall(sys, cpu, wait)
+        };
         let product = cpu.r[rm].wrapping_mul(cpu.r[rs]);
         let result = if accumulate {
             product.wrapping_add(cpu.r[rn])
@@ -422,7 +470,9 @@ fn multiply(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
         }
         cpu.r[rd] = result;
     }
-    *cycles += region_adjust(sys, cpu);
+    if !iwram {
+        *cycles += region_adjust(sys, cpu);
+    }
 }
 
 fn multiply_long(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
@@ -576,19 +626,6 @@ fn swap(
     *cycles += region_adjust(sys, cpu);
 }
 
-#[inline(always)]
-fn branch(cpu: &mut Cpu, sys: &mut System, opcode: u32) -> i64 {
-    if opcode & 0x0100_0000 != 0 {
-        cpu.r[LR] = cpu.r[PC].wrapping_sub(4);
-    }
-    cpu.refill(sys, branch_target(cpu.r[PC], opcode))
-}
-
-fn branch_target(pc: u32, opcode: u32) -> u32 {
-    let offset = ((opcode << 8) as i32 >> 6) as u32;
-    pc.wrapping_add(offset)
-}
-
 /// Branch and exchange: bit 0 of the target selects Thumb.
 pub fn bx(cpu: &mut Cpu, sys: &mut System, target: u32) -> i64 {
     cpu.set_execution_mode(target & 1 != 0);
@@ -618,8 +655,7 @@ fn block_transfer(
     if user_bank {
         cpu.set_privilege_mode(mode);
     } else if loads_pc && !matches!(mode, MODE_SYSTEM | MODE_USER) {
-        cpu.cpsr = cpu.spsr;
-        cpu.read_cpsr(sys);
+        cpu.restore_spsr(sys);
     }
     if loads_pc {
         *cycles += cpu.write_pc(sys, cpu.r[PC]);

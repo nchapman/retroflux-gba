@@ -32,24 +32,37 @@ pub fn step(cpu: &mut Cpu, sys: &mut System) {
 pub(super) fn run_step<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System) {
     #[cfg(feature = "profile")]
     crate::profile::add(crate::profile::Counter::ThumbDispatch, 1);
-    let opcode = opcode(cpu) & 0xFFFF;
+    issue::<FOLD>(cpu, sys, opcode(cpu) as u16);
+}
+
+// Resolve conditional branches before fetching the sequential slot. The last
+// two selectors are traps, not ARM's AL/NV predicates.
+#[decoder(16)]
+#[inline(always)]
+fn issue<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, word: u16) {
     let mut cycles = prefetch_cycles(sys, cpu);
-    // Taken ROM branches replace both slots without observing the discarded
-    // fetch. Keep the normal advance for BIOS exits and traps.
-    if FOLD && (0xd000..0xde00).contains(&opcode) && (8..=13).contains(&cpu.active_region) {
-        let condition = (opcode >> 8 & 0xF) as u8;
-        if cpu.condition(condition) {
-            cpu.r[PC] = cpu.r[PC].wrapping_add(2);
-            taken_branch::<FOLD>(cpu, sys, condition, opcode, cycles);
-        } else {
+    match word {
+        Conditional("1101 condition:b4 offset:s8") => {
+            if cpu.condition(condition) {
+                // Only a taken ROM branch can discard the fetch unobserved.
+                if FOLD && (8..=13).contains(&cpu.active_region) {
+                    cpu.r[PC] = cpu.r[PC].wrapping_add(2);
+                } else {
+                    advance_pipeline(cpu, sys);
+                }
+                taken_branch::<FOLD>(cpu, sys, condition, (offset << 1) as i32, cycles);
+            } else {
+                advance_pipeline(cpu, sys);
+                conditional_trap(cpu, sys, word);
+                cpu.cycles += cycles;
+            }
+        }
+        _ => {
             advance_pipeline(cpu, sys);
+            dispatch::<FOLD>(cpu, sys, word, &mut cycles);
             cpu.cycles += cycles;
         }
-        return;
     }
-    advance_pipeline(cpu, sys);
-    dispatch::<FOLD>(cpu, sys, opcode as u16, &mut cycles);
-    cpu.cycles += cycles;
 }
 
 // A first match on the major family keeps the Thumb hot loop compact.
@@ -104,11 +117,11 @@ fn dispatch<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, word: u16, cycles
             cpu.r[rd] = base.wrapping_add(offset << 2);
         }
         Misc("1011 .... ........") => misc(cpu, sys, word, cycles),
-        BlockTransfer("1100 load:bool rb:r3 list:b8") => {
+        // The 1101 half of this group was consumed before pipeline advance.
+        BlockTransfer("110. load:bool rb:r3 list:b8") => {
             let mode = if load { Block::LDM } else { Block::STM };
             block_transfer(cpu, sys, rb, u16::from(list), mode, cycles);
         }
-        Conditional("1101 .... ........") => conditional::<FOLD>(cpu, sys, word, cycles),
         Branch("11100 offset:s11") => {
             *cycles += cpu.write_pc(sys, cpu.r[PC].wrapping_add(offset << 1));
             // A backward jump may land on a literal load or a branch trampoline.
@@ -129,16 +142,11 @@ fn dispatch<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, word: u16, cycles
 
 #[decoder(16)]
 #[inline(always)]
-fn conditional<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, word: u16, cycles: &mut i64) {
+fn conditional_trap(cpu: &mut Cpu, sys: &mut System, word: u16) {
     match word {
         Undefined("1101 1110 ........") => cpu.raise_undefined(sys),
         Swi("1101 1111 number:b8") => sys.swi(cpu, number),
-        _ => {
-            let condition = (word >> 8 & 15) as u8;
-            if cpu.condition(condition) {
-                taken_branch::<FOLD>(cpu, sys, condition, u32::from(word), std::mem::take(cycles));
-            }
-        }
+        _ => {} // Failed branch condition.
     }
 }
 
@@ -375,10 +383,9 @@ fn taken_branch<const FOLD: bool>(
     cpu: &mut Cpu,
     sys: &mut System,
     condition: u8,
-    opcode: u32,
+    offset: i32,
     cycles: i64,
 ) {
-    let offset = (opcode as u8 as i8 as i32) << 1;
     let target = cpu.r[PC].wrapping_add(offset as u32);
     let poll = (sys.settings.remove_idle
         && condition == 0
@@ -685,6 +692,49 @@ mod tests {
             cpu.cpsr = (cpu.cpsr & !FLAG_C) | carry;
             step(&mut cpu, &mut sys);
             assert_eq!((cpu.r[0], cpu.cpsr & FLAG_C, cpu.cycles), (7, carry, 1));
+        }
+    }
+
+    #[test]
+    fn rom_conditional_fetches_and_traps_charge_the_source_wait_before_refill() {
+        const ENTRY: u32 = 0x0800_0100;
+        for (op, zero, pc, queue, cycles) in [
+            (0xd080u16, true, ENTRY - 250, [0x2001, 0x2002], 11),
+            (0xdd7f, true, ENTRY + 260, [0x2003, 0x2004], 11),
+            (0xdd7f, false, ENTRY + 4, [0x2005, 0x2006], 3),
+        ] {
+            let mut rom = vec![0; 1024];
+            rom[4..8].copy_from_slice(&0x2002_2001u32.to_le_bytes());
+            rom[256..258].copy_from_slice(&op.to_le_bytes());
+            rom[258..262].copy_from_slice(&0x2006_2005u32.to_le_bytes());
+            rom[514..518].copy_from_slice(&0x2004_2003u32.to_le_bytes());
+            let mut sys = System::new(rom);
+            let mut cpu = Cpu::new();
+            if zero {
+                cpu.cpsr |= crate::arm::FLAG_Z;
+            }
+            cpu.set_execution_mode(true);
+            cpu.jump(&mut sys, ENTRY);
+            cpu.next_event = 1;
+            crate::arm::run(&mut cpu, &mut sys);
+            assert_eq!((cpu.r[PC], cpu.prefetch, cpu.cycles), (pc, queue, cycles));
+        }
+
+        for (op, mode, vector) in [
+            (0xde00u16, MODE_UNDEFINED, 4),
+            (0xdf02, crate::arm::MODE_SUPERVISOR, 8), // SWI Halt
+        ] {
+            let mut rom = vec![0; 512];
+            rom[256..258].copy_from_slice(&op.to_le_bytes());
+            let mut sys = System::new(rom);
+            let mut cpu = Cpu::new();
+            cpu.set_execution_mode(true);
+            cpu.jump(&mut sys, ENTRY);
+            let saved = cpu.cpsr;
+            cpu.next_event = 100;
+            crate::arm::run(&mut cpu, &mut sys);
+            assert_eq!((cpu.mode(), cpu.spsr, cpu.r[LR]), (mode, saved, ENTRY + 2));
+            assert_eq!((cpu.r[PC], cpu.cycles, cpu.next_event), (vector + 4, 5, 0));
         }
     }
 

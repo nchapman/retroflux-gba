@@ -218,12 +218,17 @@ impl Cpu {
         self.next_event = self.cycles;
     }
 
-    /// Re-read the CPSR after an exception return: apply the mode and re-test
-    /// pending interrupts.
-    pub(crate) fn read_cpsr(&mut self, sys: &mut System) {
-        self.set_execution_mode(self.cpsr & PSR_T != 0);
-        self.set_privilege_mode(self.cpsr & PSR_MODE);
+    /// MSR and exception return have already installed the new T bit. Unlike
+    /// BX, this need not end the run segment: the run loop rechecks T after
+    /// each instruction. Re-test pending interrupts before refilling the PC.
+    fn read_cpsr(&mut self, sys: &mut System) {
+        self.set_privilege_mode(self.mode());
         sys.test_cpu_irq(self, 0);
+    }
+
+    fn restore_spsr(&mut self, sys: &mut System) {
+        self.cpsr = self.spsr;
+        self.read_cpsr(sys);
     }
 
     /// Instruction width of the current state.
@@ -257,6 +262,12 @@ impl Cpu {
         self.write_pc(sys, address);
     }
 
+    /// The first queued slot follows a trapping instruction, but is itself
+    /// the interrupted instruction for an IRQ sampled between steps.
+    fn queued_pc(&self) -> u32 {
+        self.r[PC].wrapping_sub(self.width())
+    }
+
     /// The pipeline refill at the vector costs the branch cycles directly.
     fn raise_exception(&mut self, sys: &mut System, vector: u32, link: u32, mode: u32) {
         let cpsr = self.cpsr;
@@ -271,25 +282,23 @@ impl Cpu {
 
     /// Take an undefined-instruction trap; the handler resumes at `lr`.
     pub fn raise_undefined(&mut self, sys: &mut System) {
-        let link = self.r[PC].wrapping_sub(self.width());
-        self.raise_exception(sys, BASE_UNDEFINED, link, MODE_UNDEFINED);
+        self.raise_exception(sys, BASE_UNDEFINED, self.queued_pc(), MODE_UNDEFINED);
     }
 
-    /// Take an IRQ if the I flag is clear. The handler resumes after the
-    /// interrupted instruction with `lr - 4`.
+    /// Take an IRQ if the I flag is clear. `lr - 4` resumes at the first
+    /// instruction that has not yet executed.
     pub fn raise_irq(&mut self, sys: &mut System) {
         if self.cpsr & PSR_I != 0 {
             return;
         }
-        let link = self.r[PC].wrapping_sub(self.width()).wrapping_add(4);
+        let link = self.queued_pc().wrapping_add(4);
         self.raise_exception(sys, BASE_IRQ, link, MODE_IRQ);
         self.halted = false;
     }
 
     /// Take a software interrupt in Supervisor mode.
     pub fn raise_swi(&mut self, sys: &mut System) {
-        let link = self.r[PC].wrapping_sub(self.width());
-        self.raise_exception(sys, BASE_SWI, link, MODE_SUPERVISOR);
+        self.raise_exception(sys, BASE_SWI, self.queued_pc(), MODE_SUPERVISOR);
     }
 
     /// ARM condition code evaluation.
@@ -344,7 +353,7 @@ pub fn step(cpu: &mut Cpu, sys: &mut System) {
     }
 }
 
-/// Address of the instruction about to execute (the pipeline's first slot).
+/// Encoding of the instruction about to execute (the pipeline's first slot).
 pub fn opcode(cpu: &Cpu) -> u32 {
     cpu.prefetch[0]
 }
@@ -358,4 +367,112 @@ pub fn advance_pipeline(cpu: &mut Cpu, sys: &mut System) {
     cpu.r[PC] = pc;
     cpu.prefetch[0] = cpu.prefetch[1];
     cpu.prefetch[1] = sys.fetch(cpu, pc);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CODE: u32 = 0x0300_0000;
+
+    #[test]
+    fn msr_to_thumb_fetches_both_halves_without_a_refill() {
+        let mut sys = System::new(vec![]);
+        let mut cpu = Cpu::new();
+        sys.write32(&mut cpu, CODE, 0xe121_f000); // msr cpsr_c,r0
+        sys.write32(&mut cpu, CODE + 8, 0x46c0_2100); // mov r1,#0
+        sys.write32(&mut cpu, CODE + 12, 0x3102_3101); // add r1,#1; add r1,#2
+        cpu.r[0] = cpu.cpsr | PSR_T;
+        cpu.jump(&mut sys, CODE);
+        step(&mut cpu, &mut sys);
+        assert!(cpu.thumb());
+        for expected in [0, 0, 1, 3] {
+            step(&mut cpu, &mut sys);
+            assert_eq!(cpu.r[1], expected);
+        }
+    }
+
+    #[test]
+    fn iwram_predication_link_and_exchange_retire_at_instruction_boundaries() {
+        let mut sys = System::new(vec![]);
+        let mut cpu = Cpu::new();
+        let code = [
+            0xe3a0_0003, // mov r0,#3
+            0xe001_0090, // mul r1,r0,r0
+            0xe081_2080, // add r2,r1,r0,lsl #1
+            0xe382_3080, // orr r3,r2,#128
+            0xe3c3_4007, // bic r4,r3,#7
+            0x0110_2091, // undefined if EQ (false)
+            0xeb00_0000, // bl +0 (visible PC)
+            0xe3a0_4000, // skipped
+            0xe12f_ff15, // bx r5
+            0xe3a0_4001,
+        ];
+        for (i, op) in code.into_iter().enumerate() {
+            sys.write32(&mut cpu, CODE + 4 * i as u32, op);
+        }
+        sys.write32(&mut cpu, CODE + 64, 0x4710_4676); // mov r6,lr; bx r2
+        cpu.r[5] = CODE + 65;
+        cpu.jump(&mut sys, CODE);
+        cpu.next_event = 7;
+        run(&mut cpu, &mut sys);
+        assert_eq!(&cpu.r[..5], &[3, 9, 15, 143, 136]);
+        assert_eq!(cpu.cpsr, MODE_SYSTEM | FLAG_C);
+        assert_eq!((cpu.cycles, cpu.r[PC]), (7, CODE + 28));
+        assert_eq!(cpu.prefetch, [code[6], code[7]]);
+
+        cpu.next_event = 8; // BL crosses the deadline; BX must wait.
+        run(&mut cpu, &mut sys);
+        assert_eq!(
+            (cpu.cycles, cpu.r[LR], cpu.r[PC]),
+            (10, CODE + 28, CODE + 36)
+        );
+        assert_eq!(cpu.prefetch, [code[8], code[9]]);
+        cpu.next_event = 100;
+        run(&mut cpu, &mut sys);
+        assert!(cpu.thumb());
+        assert_eq!((cpu.next_event, cpu.cycles, cpu.r[PC]), (10, 13, CODE + 66));
+        assert_eq!(cpu.prefetch, [0x4710_4676, 0x4710]);
+        cpu.r[2] = CODE + 30; // Align down to a word on exchange back to ARM.
+        cpu.next_event = 100;
+        run(&mut cpu, &mut sys);
+        assert!(!cpu.thumb());
+        assert_eq!((cpu.next_event, cpu.cycles, cpu.r[6]), (14, 17, CODE + 28));
+        assert_eq!(cpu.prefetch, [code[7], code[8]]);
+    }
+
+    #[test]
+    fn irq_wakes_thumb_and_exception_return_resumes_the_interrupted_slot() {
+        let mut sys = System::new(vec![]);
+        let mut cpu = Cpu::new();
+        cpu.r[1] = 1;
+        sys.write32(&mut cpu, CODE, 0x4148_2005); // mov r0,#5; adc r0,r1
+        sys.write32(&mut cpu, CODE + 4, 0x2101_3004);
+        sys.write32(&mut cpu, CODE + 64, 0xe25e_f004); // subs pc,lr,#4
+        cpu.set_execution_mode(true);
+        cpu.jump(&mut sys, CODE);
+        step(&mut cpu, &mut sys);
+        let saved = cpu.cpsr;
+        cpu.halted = true;
+        cpu.next_event = 100;
+        cpu.raise_irq(&mut sys);
+        assert!(!cpu.halted);
+        assert_eq!((cpu.mode(), cpu.spsr), (MODE_IRQ, saved));
+        assert_eq!((cpu.r[LR], cpu.r[PC], cpu.cycles), (CODE + 6, 0x1c, 3));
+        assert_eq!(cpu.next_event, 1);
+        assert!(!cpu.thumb());
+        cpu.raise_irq(&mut sys); // Masked: no nested refill or new link.
+        assert_eq!((cpu.r[LR], cpu.cycles), (CODE + 6, 3));
+
+        cpu.jump(&mut sys, CODE + 64);
+        cpu.next_event = 7;
+        run(&mut cpu, &mut sys);
+        // ADC consumes the restored carry, then clears it.
+        assert_eq!(
+            (cpu.cpsr, cpu.privilege_mode()),
+            (saved & !FLAG_C, MODE_SYSTEM)
+        );
+        assert_eq!((cpu.r[0], cpu.r[LR], cpu.r[PC]), (7, 0, CODE + 6));
+        assert_eq!((cpu.cycles, cpu.prefetch[0] as u16), (7, 0x3004));
+    }
 }
