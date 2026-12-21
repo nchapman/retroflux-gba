@@ -1,5 +1,13 @@
 # Retroflux GBA changelog
 
+## 0.2.0-rc.1 — unreleased
+
+- Add an emulated-time clock for marked RTC cartridges. Keep the separate
+  clock file with the battery save. Machine snapshots now use v4 and reject
+  v3; migrate via in-game saves before upgrading.
+- Correct keypad interrupt edges and GPIO reads during video copies. Expose
+  no-content support in metadata and keep playing after snapshot rejection.
+
 ## 0.1.0 — 2026-12-19
 
 - Native Game Boy Advance core and libretro export, with battery saves
