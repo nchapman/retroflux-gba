@@ -245,7 +245,9 @@ mod tests {
         sys.write32(&mut cpu, CODE, 0xe0d0_0007); // ARM SBCS r0,r0,r7
         sys.write16(&mut cpu, CODE + 4, 0x41b8); // Thumb SBC r0,r7
 
-        let diff = sbc(Expr::Input(0), Expr::Input(1), Expr::Input(2));
+        // Mask the live CPSR; the production calculation owns carry polarity.
+        let carry = Expr::Input(2) & Expr::Constant(FLAG_C);
+        let diff = sbc(Expr::Input(0), Expr::Input(1), carry);
         let values = [0u32, 1, 0x7fff_ffff, 0x8000_0000, 0xffff_fffe, u32::MAX];
         for (lhs, rhs, c) in operand_cases(values, [0u32, 1]) {
             let borrow = i64::from(1 - c);
@@ -253,7 +255,8 @@ mod tests {
             let signed = i64::from(lhs as i32) - i64::from(rhs as i32) - borrow;
             let value = wide as u32;
             let overflow = i32::try_from(signed).is_err();
-            let read = |i| [lhs, rhs, c][i];
+            let cpsr = MODE_SYSTEM | PSR_I | FLAG_N | FLAG_Z | FLAG_V | (c << 29);
+            let read = |i| [lhs, rhs, cpsr][i];
             assert_eq!(
                 (
                     diff.value.eval(read),
@@ -270,7 +273,7 @@ mod tests {
                 | if overflow { FLAG_V } else { 0 };
             for (address, state) in [(CODE, 0), (CODE + 4, PSR_T)] {
                 let control = MODE_SYSTEM | PSR_I | state;
-                let mut cpu = cpu_with(control | FLAG_N | FLAG_Z | FLAG_V | (c << 29));
+                let mut cpu = cpu_with(cpsr | state);
                 cpu.r[0] = lhs;
                 cpu.r[7] = rhs;
                 cpu.jump(&mut sys, address);

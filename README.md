@@ -7,12 +7,12 @@ A Rust Game Boy Advance emulator tested against a pinned mGBA build on
 and [roadmap](ROADMAP.md) for scope and verification.
 
 `src/gba/mod.rs` owns the machine, `src/lib.rs` adapts it to the
-[Retroflux SDK](https://github.com/nchapman/retroflux/blob/725bad65acd6e0ce2454fca0114cef5c3a0dceaf/CORE_SDK.md),
+[Retroflux SDK](https://github.com/nchapman/retroflux/blob/7acdbb24bb406b2a426a9c1ad5082a7c3d2a9a0d/CORE_SDK.md),
 and `libretro/` exports the same implementation. The checks below need no
 game ROMs or reference core.
 
 This development branch uses checked CPU decoders. The SDK and Lab pin
-`725bad6` is local: Cargo needs the revision cached or a trusted local
+`7acdbb2` is local: Cargo needs the revision cached or a trusted local
 Retroflux checkout configured as its Git source.
 
 ## Build from source

@@ -220,15 +220,25 @@ fn data_group(
     pending: Option<Pending>,
 ) -> Completion {
     match opcode {
-        Immediate(".... 001 ..... .... .... .... .... ....") => {
-            data_processing(cpu, sys, opcode, cycles, pending)
+        RegisterExtension(".... 000 ..... .... .... .... 1..1 ....") => {
+            register_extension(cpu, sys, opcode, cycles, pending)
         }
-        ImmediateShift(".... 000 ..... .... .... .... ...0 ....") => {
-            data_processing(cpu, sys, opcode, cycles, pending)
-        }
-        RegisterShift(".... 000 ..... .... .... .... 0..1 ....") => {
-            data_processing(cpu, sys, opcode, cycles, pending)
-        }
+        // Let the shifter select the operand form once, rather than inlining
+        // the status and ALU decoders separately for each of the three forms.
+        _ => data_processing(cpu, sys, opcode, cycles, pending),
+    }
+}
+
+#[decoder(32)]
+#[inline(always)]
+fn register_extension(
+    cpu: &mut Cpu,
+    sys: &mut System,
+    opcode: u32,
+    cycles: &mut i64,
+    pending: Option<Pending>,
+) -> Completion {
+    match opcode {
         Multiply(".... 000 00... .... .... .... 1001 ....") => {
             multiply(cpu, sys, opcode, cycles, pending.is_some());
             Completion::Sequential
@@ -272,22 +282,16 @@ fn data_processing(
     pending: Option<Pending>,
 ) -> Completion {
     match opcode {
+        SetFlags(".... ... ....1 .... .... .... .... ....") => {
+            arithmetic::<true>(cpu, sys, opcode, cycles, pending)
+        }
         TestWithoutS(".... ... 10..0 .... .... .... .... ....") => {
             publish(cpu, sys, pending);
             test_space(cpu, sys, opcode, cycles);
             Completion::Published
         }
-        // Specialize the value-only ALU for ADD, ORR, MOV, BIC and the other
-        // S-clear writes without maintaining a second set of calculations.
-        LowWrite(".... ... 0...0 .... .... .... .... ....") => {
-            arithmetic::<false>(cpu, sys, opcode, cycles, pending)
-        }
-        HighWrite(".... ... 11..0 .... .... .... .... ....") => {
-            arithmetic::<false>(cpu, sys, opcode, cycles, pending)
-        }
-        SetFlags(".... ... ....1 .... .... .... .... ....") => {
-            arithmetic::<true>(cpu, sys, opcode, cycles, pending)
-        }
+        // All remaining S-clear operations write a value without changing flags.
+        _ => arithmetic::<false>(cpu, sys, opcode, cycles, pending),
     }
 }
 
@@ -903,6 +907,29 @@ mod tests {
         step(&mut cpu, &mut sys);
         assert_eq!(cpu.r[1], 42);
         assert_ne!(cpu.cpsr & crate::arm::FLAG_Z, 0);
+    }
+
+    #[test]
+    fn iwram_data_operands_only_select_multiply_for_register_extension() {
+        let mut sys = System::new(vec![]);
+        // Bits 7 and 4 together select MUL only with the immediate bit clear.
+        for (op, r0, r2, cycles) in [
+            (0xe202_0091, 0x91, u32::MAX, 1), // AND r0,r2,#0x91
+            (0xe002_0081, 6, u32::MAX, 1),    // AND r0,r2,r1,LSL #1
+            (0xe002_0011, 12, u32::MAX, 2),   // AND r0,r2,r1,LSL r0
+            (0xe002_0091, 2, 6, 2),           // MUL r2,r1,r0
+        ] {
+            let mut cpu = instruction(&mut sys, op);
+            cpu.r[..3].copy_from_slice(&[2, 3, u32::MAX]);
+            cpu.next_event = 1;
+            crate::arm::run(&mut cpu, &mut sys);
+            assert_eq!(
+                (cpu.r[0], cpu.r[2], cpu.cycles),
+                (r0, r2, cycles),
+                "{op:08x}"
+            );
+            assert_eq!(cpu.cpsr, FLAG_C | MODE_SYSTEM);
+        }
     }
 
     #[test]
