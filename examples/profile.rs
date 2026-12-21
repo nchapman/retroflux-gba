@@ -184,6 +184,21 @@ mod tests {
             }
             assert!(full["counters"]["cpu.arm.dispatch"][0].as_u64().unwrap() > 0);
             assert_eq!(counters["cpu.arm.dispatch"], json!([0, 0]));
+            for name in [
+                "dist.cpu.arm.alu.Add",
+                "dist.cpu.arm.operand.literal",
+                "dist.cpu.arm.flags.keep",
+            ] {
+                // The ARM ADD runs only during preroll. An unmeasured
+                // distribution must not look like a measured zero.
+                #[cfg(feature = "profile-arm")]
+                {
+                    assert!(full["counters"][name][0].as_u64().unwrap() > 0);
+                    assert_eq!(counters[name], json!([0, 0]));
+                }
+                #[cfg(not(feature = "profile-arm"))]
+                assert!(!counters.contains_key(name));
+            }
             assert!(counters["cpu.thumb.dispatch"][0].as_u64().unwrap() > 0);
             assert_eq!(
                 counters["dist.cpu.thumb.family.Branch"],

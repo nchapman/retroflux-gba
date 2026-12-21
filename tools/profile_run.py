@@ -11,11 +11,12 @@ import tempfile
 MAX_CAPTURE = 32 * 1024 * 1024
 
 
-def build(instrument):
-    target = Path('target/profile-build') / ('counters' if instrument else 'time')
+def build(instrument, arm_detail=False):
+    variant = 'arm-detail' if arm_detail else 'counters'
+    target = Path('target/profile-build') / (variant if instrument else 'time')
     cmd = ['cargo', 'build', '--locked', '--release', '--example', 'profile', '--target-dir', target]
     if instrument:
-        cmd.extend(['--features', 'profile'])
+        cmd.extend(['--features', 'profile-arm' if arm_detail else 'profile'])
     subprocess.run(cmd, check=True)
     return target / 'release/examples/profile'
 
@@ -61,7 +62,7 @@ def capture(args, workload):
     toolchain = subprocess.check_output(['rustc', '-V'], text=True).strip()
     window = [str(args.first)] + ([str(args.frames)] if args.frames else [])
     # Compile both before starting measurements, in distinct release directories.
-    timing, counters = build(False), build(True)
+    timing, counters = build(False), build(True, args.arm_detail)
     for i in range(args.trials):
         print(f'Timing trial {i + 1}/{args.trials}', file=sys.stderr)
         rows = subprocess.check_output([timing, *window], input=workload).splitlines()
@@ -72,6 +73,8 @@ def capture(args, workload):
     report = dict(schema='retroflux.profile.v1', project=selection['project'], revision=revision,
                   toolchain=toolchain, cases=cases, drilldowns=[
                       dict(counter='cpu.arm.dispatch', groups=['cpu.arm.family']),
+                      dict(counter='dist.cpu.arm.family.Data', recipe='arm-detail',
+                           groups=['cpu.arm.alu', 'cpu.arm.operand', 'cpu.arm.flags']),
                       dict(counter='cpu.thumb.dispatch', groups=['cpu.thumb.issue', 'cpu.thumb.family']),
                   ])
     data = json.dumps(report, separators=(',', ':'), allow_nan=False).encode()
@@ -84,6 +87,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--case', help='select one acceptance case (default: up to the full suite)')
     parser.add_argument('--fast', action='store_true', help='select the fast subset')
+    parser.add_argument('--arm-detail', action='store_true', help='include ARM ALU, operand and flag distributions')
     parser.add_argument('--first', type=int, default=1, help='one-based first frame')
     parser.add_argument('--frames', type=int, help='frames to measure (default: through end)')
     parser.add_argument('--trials', type=int, default=3, help='release timing trials (default: 3)')

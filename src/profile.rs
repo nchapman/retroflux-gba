@@ -35,8 +35,16 @@ counters! {
     Events => "scheduler.callbacks",
 }
 
+#[cfg(feature = "profile-arm")]
+mod detail;
+
+#[cfg(feature = "profile-arm")]
+pub(crate) use detail::{alu, operand};
+
 #[derive(Default)]
 struct Counts {
+    #[cfg(feature = "profile-arm")]
+    detail: detail::Counts,
     basic: [u64; NAMES.len()],
     arm: [u64; a32::FAMILIES.len()],
     issue: [u64; t16::ISSUE.len()],
@@ -73,6 +81,8 @@ pub fn capture<T>(run: impl FnOnce() -> T) -> (T, impl Iterator<Item = (&'static
         .chain(a32::FAMILIES.into_iter().zip(counts.arm))
         .chain(t16::ISSUE.into_iter().zip(counts.issue))
         .chain(t16::FAMILIES.into_iter().zip(counts.thumb));
+    #[cfg(feature = "profile-arm")]
+    let series = series.chain(counts.detail.series());
     (result, series)
 }
 
@@ -143,10 +153,12 @@ mod tests {
             [("cpu.thumb.dispatch", 7)]
         );
         let (_, empty) = capture(|| ());
-        assert_eq!(
-            empty.filter(|&(_, n)| n == 0).count(),
-            NAMES.len() + a32::FAMILIES.len() + t16::ISSUE.len() + t16::FAMILIES.len()
-        );
+        let empty: BTreeMap<_, _> = empty.collect();
+        let expected = NAMES.len() + a32::FAMILIES.len() + t16::ISSUE.len() + t16::FAMILIES.len();
+        #[cfg(feature = "profile-arm")]
+        let expected = expected + 16 + 5 + 2;
+        assert_eq!(empty.len(), expected);
+        assert!(empty.values().all(|&n| n == 0));
     }
 
     #[test]
@@ -202,11 +214,51 @@ mod tests {
         assert_eq!(
             counts
                 .iter()
-                .filter(|(k, _)| k.starts_with("dist.cpu."))
+                .filter(|(k, _)| k.starts_with("dist.cpu.thumb.")
+                    || k.starts_with("dist.cpu.arm.family."))
                 .map(|(_, n)| n)
                 .sum::<u64>(),
             4
         );
+    }
+
+    #[cfg(feature = "profile-arm")]
+    #[test]
+    fn arm_detail_partitions_only_instructions_that_reach_the_alu() {
+        let mut gba = Gba::new(vec![]);
+        let (_, counts) = capture(|| {
+            for op in [
+                0xe3a0_0090, // mov r0,#144 (bits 7 and 4 are immediate data)
+                0xe350_0101, // cmp r0,#1 ror 2
+                0xe080_1000, // add r1,r0,r0
+                0xe1a0_2020, // mov r2,r0,lsr #32
+                0xe091_3210, // adds r3,r1,r0,lsl r2 (register amount zero)
+                0xe10f_4000, // mrs r4,cpsr
+                0xe005_0190, // mul r5,r0,r1
+                0x03a0_0000, // moveq (predicate fails)
+            ] {
+                gba.cpu.prefetch[0] = op;
+                arm::step(&mut gba.cpu, &mut gba.sys);
+            }
+        });
+        let counts: BTreeMap<_, _> = counts.collect();
+        assert_eq!(counts["dist.cpu.arm.family.Data"], 7);
+        assert_eq!(counts["cpu.arm.condition_failed"], 1);
+        for form in [
+            "literal",
+            "rotated",
+            "plain",
+            "fixed_shift",
+            "register_shift",
+        ] {
+            assert_eq!(counts[format!("dist.cpu.arm.operand.{form}").as_str()], 1);
+        }
+        assert_eq!(counts["dist.cpu.arm.alu.Mov"], 2);
+        assert_eq!(counts["dist.cpu.arm.alu.Cmp"], 1);
+        assert_eq!(counts["dist.cpu.arm.alu.Add"], 2);
+        assert_eq!(counts["dist.cpu.arm.alu.Adc"], 0);
+        assert_eq!(counts["dist.cpu.arm.flags.set"], 2);
+        assert_eq!(counts["dist.cpu.arm.flags.keep"], 3);
     }
 
     #[test]

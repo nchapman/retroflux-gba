@@ -352,6 +352,8 @@ fn arithmetic<const FLAGS: bool>(
     cycles: &mut i64,
     pending: Option<Pending>,
 ) -> Completion {
+    #[cfg(feature = "profile-arm")]
+    crate::profile::operand(opcode, FLAGS);
     let register_shift = opcode & 0x0200_0010 == 0x0000_0010;
     if register_shift {
         *cycles += 1;
@@ -390,7 +392,10 @@ fn arithmetic<const FLAGS: bool>(
     }
 }
 
-#[decoder(8)]
+#[decoder(
+    8,
+    profile(feature = "profile-arm", "cpu.arm.alu", ALU, crate::profile::alu)
+)]
 #[inline(always)]
 fn alu(kind: u8, n: u32, operand: u32, carry: bool, shifter_carry: u32, cpsr: u32) -> AluResult {
     let logic = |value| logical(value, shifter_carry, cpsr);
@@ -725,6 +730,30 @@ mod tests {
                 (cpu.r[2], cpu.cpsr, cpu.cycles),
                 (value, MODE_SYSTEM | flags, 1),
                 "{op:08x}"
+            );
+        }
+    }
+
+    #[test]
+    fn movs_distinguishes_unshifted_encodings_from_zero_shift_fields() {
+        let mut sys = System::new(vec![]);
+        for (operand, expected, flags, cycles) in [
+            (0x0200_0090, 0x90, FLAG_C, 1),   // literal, not a register shift
+            (0x0200_0101, 0x4000_0000, 0, 1), // rotated immediate
+            (0x0001, 3, FLAG_C, 1),           // plain r1
+            (0x0021, 0, FLAG_Z, 1),           // lsr #32
+            (0x0061, 0x8000_0001, FLAG_N | FLAG_C, 1), // rrx
+            (0x0211, 3, FLAG_C, 2),           // lsl r2 (low byte zero)
+        ] {
+            let mut cpu = instruction(&mut sys, 0xe1b0_0000 | operand);
+            cpu.cpsr = MODE_SYSTEM | FLAG_C | FLAG_V;
+            cpu.r[1] = 3;
+            cpu.r[2] = 256;
+            step(&mut cpu, &mut sys);
+            assert_eq!(
+                (cpu.r[0], cpu.cpsr, cpu.cycles),
+                (expected, MODE_SYSTEM | FLAG_V | flags, cycles),
+                "{operand:08x}"
             );
         }
     }

@@ -110,5 +110,6 @@ run = [
     "cargo test --locked --features registers --lib --example registers --example bench",
     "cargo test --locked --example profile",
     "cargo test --locked --features profile --lib --example profile",
+    "cargo test --locked --features profile-arm --lib --example profile",
     "cargo run --locked --example export_parity",
 ]

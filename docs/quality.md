@@ -136,6 +136,18 @@ mise run profile -- --case sonic-advance --first 1501 --frames 120 \
     --output target/profiles/sonic/capture.json
 ```
 
+Select `dist.cpu.arm.family.Data` in Lab to find the `arm-detail` recipe.
+Run it on a bounded window; it adds 23 series to the counter build, not
+to the release timing build. The normal capture omits these groups rather
+than reporting zero events. For example:
+
+```sh
+mise run profile -- --arm-detail --first 1201 --frames 480 --trials 1 \
+    --output target/profiles/alu/capture.json
+mise run lab -- profile breakdown --input target/profiles/alu/capture.json \
+    --counter dist.cpu.arm.operand.plain
+```
+
 Omit `--case` to profile the acceptance suite, or use `--fast` for the fast
 subset. By default the window starts at step 1 and continues to each recording's
 end. A specified window must fit every selected route. Use `--trials` to
@@ -174,6 +186,9 @@ Counter series describe executed work, not host time or guest hardware totals:
 |---|---|
 | `cpu.arm.dispatch`, `cpu.arm.iwram_dispatch`, `cpu.thumb.dispatch` | Interpreter dispatches, including condition-failed ARM instructions and BIOS instructions. The IWRAM fast path is a subset of ARM, and Thumb's actually decoded wait-loop probe instructions count as dispatches. |
 | `cpu.arm.condition_failed`, `dist.cpu.arm.family.*` | Failed predicates skip the ARM match. The failures plus all selected family rows equal ARM dispatches, including IWRAM. |
+| `dist.cpu.arm.alu.*` | With `--arm-detail`, one operation per entry to the ARM ALU. Not all Data rows reach it: multiply, status accesses and BX do not. |
+| `dist.cpu.arm.operand.*` | The same ALU entries by encoded operand: unrotated literal, rotated literal, plain register (LSL #0), fixed shift including RRX, or register-specified shift even if the amount is zero. |
+| `dist.cpu.arm.flags.*` | The same ALU entries by selected flag path (set or keep), not actual changes to NZCV. These distributions are separate: they do not tell you which operation used which operand. |
 | `dist.cpu.thumb.issue.*` | Every Thumb dispatch selects `Conditional` (including undefined and SWI) or `_` (sequential). This is a prefix count, not taken branches. |
 | `dist.cpu.thumb.family.*` | Only sequential Thumb instructions enter this match. Its total equals the issue `_` bucket. `AlreadyIssued` must remain zero. Do not add these counts to the issue group. |
 | `cpu.arm.folded_countdown_iterations`, `cpu.thumb.folded_wait_iterations` | Whole iterations skipped by the ARM countdown and Thumb stable-wait fast paths, respectively. They are not dispatches and do not include other optimizations such as BIOS bulk copies. |
