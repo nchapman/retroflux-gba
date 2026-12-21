@@ -39,7 +39,7 @@ mise run conformance
 ```
 
 `check` includes a direct SDK vs debug libretro comparison on original
-keypad and SRAM probes: video, stereo samples, AV, RAM views and serialized state
+keypad, RTC and SRAM probes: video, stereo samples, AV, RAM views and serialized state
 across input changes, restore, host battery edits, reset and fresh loads. `doctor:public`
 validates public plans and pins only. `build:export` builds the locked release
 workspace. `conformance` exercises the release library with an original
@@ -57,6 +57,16 @@ With the Retroflux frontend on PATH, try the release build (Linux: use `.so`):
 ```sh
 retroflux run --core target/release/libretroflux_gba_libretro.dylib --headless --frames 60 game.gba
 ```
+
+### Cartridge clock (development builds)
+
+An aligned `SIIRTC_V` tag followed by three digits enables the clock. It
+starts at 2000-01-01 00:00:00 and runs only while the machine runs, not
+while paused or closed. Games can set the calendar and time. Use a frontend
+that preserves `RETRO_MEMORY_RTC` alongside save RAM across sessions. A
+machine snapshot alone does not rewind either region; for deterministic
+replay restore all three from the same checkpoint. See the [clock format
+and limits](PLAN.md#cartridge-clock).
 
 ## Development and verification
 

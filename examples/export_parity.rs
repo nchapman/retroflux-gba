@@ -35,17 +35,7 @@ fn load(temp: &tempfile::TempDir, name: &str) -> Result<Parity<Core, LibretroSes
 
 fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
     let temp = tempfile::tempdir()?;
-    let rom = temp.path().join("keypad.gba");
-    let build = Command::new("python3")
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .args(["tools/mkrom.py", "tests/probes/keypad.s"])
-        .arg(&rom)
-        .output()?;
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
+    build_probe(&temp, "keypad")?;
     let mut pair = load(&temp, "keypad.gba")?;
     let mut state = Vec::new();
     let mut battery = vec![0xff; 128 * 1024];
@@ -88,7 +78,46 @@ fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
         })?;
     }
     pair.close(LibretroSession::close)?;
+    clock(&temp)?;
     persistence(&temp)
+}
+
+fn build_probe(temp: &tempfile::TempDir, name: &str) -> Result<(), CoreError> {
+    let rom = temp.path().join(format!("{name}.gba"));
+    let build = Command::new("python3")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .arg("tools/mkrom.py")
+        .arg(format!("tests/probes/{name}.s"))
+        .arg(&rom)
+        .output()?;
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    Ok(())
+}
+
+fn clock(temp: &tempfile::TempDir) -> Result<(), CoreError> {
+    build_probe(temp, "rtc")?;
+    let mut pair = load(temp, "rtc.gba")?;
+    let before = pair.memory(Channel::Rtc, |s, h| s.read_memory(h, MemoryRegion::Rtc))?;
+    assert_eq!(before.len(), 12);
+    pair.step(buttons(&[]))?;
+    let ram = pair.memory(Channel::System, |s, h| {
+        s.read_memory(h, MemoryRegion::SystemRam)
+    })?;
+    assert_eq!(ram[0], 0x40);
+    let after = pair.memory(Channel::Rtc, |s, h| s.read_memory(h, MemoryRegion::Rtc))?;
+    assert_ne!(before, after);
+    pair.checkpoint()?;
+    pair.reset(LibretroSession::reset)?;
+    assert_eq!(
+        pair.memory(Channel::Rtc, |s, h| s.read_memory(h, MemoryRegion::Rtc))?,
+        after
+    );
+    pair.close(LibretroSession::close)?;
+    Ok(())
 }
 
 fn persistence(temp: &tempfile::TempDir) -> Result<(), CoreError> {

@@ -8,5 +8,5 @@ systemid = "game_boy_advance"
 database = ["Nintendo - Game Boy Advance"]
 authors = ["Retroflux contributors"]
 license = "GPL-2.0-only"
-supports_no_game = false
+supports_no_game = true
 savestate = true

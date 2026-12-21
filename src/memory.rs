@@ -88,6 +88,7 @@ pub struct Memory {
     pub rom: Vec<u8>,
     /// Mirrors wrap within this many bytes (a power of two at least 4 KiB... ROM sized).
     pub rom_mask: u32,
+    pub(crate) rtc: Option<crate::gba::rtc::Rtc>,
     pub save: crate::gba::save::Save,
     /// AGB Print request, bank and read/write cursors, plus the write gate.
     pub(crate) print_control: [u16; 4],
@@ -124,6 +125,7 @@ impl Memory {
             oam: vec![0; OAM_SIZE],
             rom,
             rom_mask,
+            rtc: None,
             save: Default::default(),
             print_control: [0; 4],
             print_protect: 0,

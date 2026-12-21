@@ -16,11 +16,13 @@ continues through the last recorded frame (1,920), not just the milestone.
 
 ## Next steps when accuracy work resumes
 
-**Paused with 50/50 acceptance routes matching.** The [register report](docs/quality.md#inspect-register-accesses-during-frozen-gameplay)
+**Last verified baseline: 50/50 acceptance routes matching.** The [register report](docs/quality.md#inspect-register-accesses-during-frozen-gameplay)
 shows that all 50 routes read KEYINPUT, but only one wrote the low byte of
-KEYCNT (`0x04000132`) and none read it. Start with an original keypad
-interrupt probe. Check both AND and OR key selection and observe the IRQ
-flag, not just register writes.
+KEYCNT (`0x04000132`) and none read it. [Keypad probes](tests/keypad.rs) now
+check IF, including held-key AND suppression and OR repeats. Recheck
+frozen parity after the keypad and
+[cartridge clock](PLAN.md#cartridge-clock) changes. Clock-dependent gameplay,
+offline elapsed time and special boards remain outside that baseline.
 
 Treat the [F-Zero audio differences](PLAN.md#gba-options-outside-acceptance)
 as a separate compatibility decision. The [IRQ probe](tests/probes/idlewait.s)

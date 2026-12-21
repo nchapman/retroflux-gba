@@ -14,6 +14,7 @@ pub mod bus;
 pub mod dma;
 pub mod fifo;
 pub mod io;
+pub(crate) mod rtc;
 pub mod save;
 pub mod timers;
 pub mod unpack;
@@ -29,7 +30,7 @@ use crate::timeline::{Event, Timeline};
 pub const WIDTH: usize = 240;
 /// Visible screen height in pixels.
 pub const HEIGHT: usize = 160;
-/// 228 lines of 1234 cycles: the display pipeline's frame period.
+/// 228 lines of 1232 cycles: the display pipeline's frame period.
 pub const CYCLES_PER_FRAME: i64 = 280_896;
 /// Frames per second as the reference declares it: the 16.78 MHz clock over
 /// the frame period, rounded to single precision and widened.
@@ -90,6 +91,7 @@ pub struct System {
     pub early_exit: bool,
     /// Active-low key state (bit set means released).
     pub keys: u16,
+    pub(crate) keypad_match: Option<u16>,
     pub(crate) settings: crate::options::Settings,
     pub(crate) options_updated: bool,
     /// Program counter when the DMA in flight began, for open-bus reads.
@@ -124,6 +126,7 @@ impl System {
             halted: false,
             early_exit: false,
             keys: 0x3FF,
+            keypad_match: None,
             settings: crate::options::Settings::default(),
             options_updated: false,
             dma_pc: 0,
@@ -277,6 +280,7 @@ impl Gba {
             sys: System::new(rom),
         };
         gba.sys.mem.save.detect_backup(&gba.sys.mem.rom);
+        gba.sys.mem.rtc = rtc::Rtc::detect(&gba.sys.mem.rom);
         gba.reset();
         gba
     }
@@ -296,6 +300,10 @@ impl Gba {
         sys.settings = self.sys.settings;
         sys.options_updated = self.sys.options_updated;
         sys.mem.save = save;
+        sys.mem.rtc = self.sys.mem.rtc.take();
+        if let Some(rtc) = &mut sys.mem.rtc {
+            rtc.reset();
+        }
         self.sys = sys;
         let entry = if self.sys.mem.rom_len() >= 0xC4 {
             BASE_CART
@@ -329,6 +337,10 @@ impl Gba {
             }
         }
         self.sys.mem.save.finish_frame();
+        let now = self.sys.sys_time(&self.cpu);
+        if let Some(rtc) = &mut self.sys.mem.rtc {
+            rtc.advance(now);
+        }
     }
 
     /// Service every event due at or before the CPU's current cycle count.

@@ -825,6 +825,11 @@ impl System {
                 {
                     return (u32::from(bit), i64::from(wait.nonseq16[region]));
                 }
+                if let Some(rtc) = &self.mem.rtc
+                    && let Some(value) = rtc.read(address & (CART_MIRROR_SIZE - 2))
+                {
+                    return (u32::from(value), i64::from(wait.nonseq16[region]));
+                }
                 (self.read_cart(address, 2), i64::from(wait.nonseq16[region]))
             }
             14..=15 => {
@@ -1120,6 +1125,12 @@ impl System {
             8..=9 => {
                 let offset = address & (CART_MIRROR_SIZE - 2);
                 match offset {
+                    0xc4..=0xc8 => {
+                        let now = self.sys_time(cpu);
+                        if let Some(rtc) = &mut self.mem.rtc {
+                            rtc.write(offset, value, now);
+                        }
+                    }
                     PRINT_PROTECT => self.mem.print_protect = value,
                     PRINT_CONTROL..=PRINT_PUT if self.mem.print_protect == PRINT_UNLOCK => {
                         self.mem.print_control[((offset - PRINT_CONTROL) / 2) as usize] = value;

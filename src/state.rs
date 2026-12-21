@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 mod tests;
 
 const MAGIC: &[u8; 4] = b"RFGA";
-const VERSION: u16 = 3;
+const VERSION: u16 = 4;
 const HASH: usize = 32;
 const HEADER: usize = MAGIC.len() + u16::SIZE + HASH;
 
@@ -149,7 +149,7 @@ record!(Drain { average, filtered } check |d| (0.0..=2048.0).contains(&d.average
 record!(gba::Gba { cpu, sys });
 record!(gba::System {
     mem, timeline, regs, video, timers, audio, dma, bus, bios_prefetch, bios_stall,
-    last_prefetched_pc, halted, early_exit, keys, settings, options_updated, dma_pc, cpu_pc, performing_dma, cpu_blocked,
+    last_prefetched_pc, halted, early_exit, keys, keypad_match, settings, options_updated, dma_pc, cpu_pc, performing_dma, cpu_blocked,
 } check |s| {
     let control = s.reg(gba::io::WAITCNT);
     let mut expected = crate::memory::WaitStates::new();
@@ -158,7 +158,8 @@ record!(gba::System {
     let waits_ok = s.mem.wait == expected
         || (control == 0 && s.mem.wait == crate::memory::WaitStates::new());
     waits_ok && s.mem.prefetch == (control & 0x4000 != 0)
-        && s.keys <= 0x3ff && !s.performing_dma && s.audio.valid_at(s.timeline.now())
+        && s.keypad_match.is_none_or(|keys| keys <= 0x3ff) && s.keys <= 0x3ff
+        && !s.performing_dma && s.audio.valid_at(s.timeline.now())
         && valid_devices(s)
 });
 record!(Memory {
@@ -170,6 +171,7 @@ record!(Memory {
     wait,
     prefetch,
     save,
+    rtc,
     print_control,
     print_protect
 } skip { bios, rom, rom_mask });
@@ -188,6 +190,9 @@ record!(gba::dma::Dma { channel, active, transfer_register } check |d| d.active.
 
 fn valid_devices(sys: &gba::System) -> bool {
     let now = sys.timeline.now();
+    if sys.mem.rtc.as_ref().is_some_and(|rtc| !rtc.valid_at(now)) {
+        return false;
+    }
     // A periodic event can pick up the two cycles of a coincident IRQ
     // refill. Timer-scale gaps here would starve the display or mixer.
     for (event, period) in [
@@ -290,6 +295,9 @@ impl Core {
         let live = &mut self.machine.sys.mem;
         if !valid_window(&machine.cpu, live) {
             return Err("invalid snapshot fetch window".into());
+        }
+        if mem.rtc.is_some() != live.rtc.is_some() {
+            return Err("snapshot has different cartridge hardware".into());
         }
         mem.save.inherit_data(&mut live.save);
         mem.rom_mask = live.rom_mask;

@@ -107,3 +107,13 @@ fn content_must_fit_the_game_pak_window() {
     assert!(Core::load(Content::Bytes(&rom)).is_err());
     assert!(Core::load(Content::Bytes(&rom[..rom.len() - 1])).is_ok());
 }
+
+#[test]
+fn release_metadata_matches_no_content_capability() {
+    let expected = format!("supports_no_game = {}", Core::INFO.supports_no_content);
+    assert!(
+        include_str!("../libretro/core-info.toml")
+            .lines()
+            .any(|line| line == expected)
+    );
+}

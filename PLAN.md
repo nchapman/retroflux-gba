@@ -48,7 +48,7 @@ libretro → SDK adapter ─────┴─ Machine: power, reset, frame step
   and keypad IRQs in the guest. Keep host persistence distinct from snapshots.
   Model SRAM, Flash and EEPROM protocols explicitly. Validate content, mode
   and state version before committing a restore, including pending transfers,
-  timers, pipeline, raster and audio state. Treat RTC, sensors, link play and
+  timers, pipeline, raster and audio state. Treat sensors, link play and
   special cartridges as separate scope until deterministic fixtures exist.
 
 ## What the oracle changes
@@ -260,12 +260,37 @@ the same frame is treated as a probe for absent storage. This is a heuristic,
 not a board database. It never applies to pre-existing non-erased saves.
 
 Reset preserves VRAM and DAC history, unlike a fresh power-on. Snapshot
-format v3 includes the selected options, keypad preference latch, filter
-history and frameskip phase. Restore requires the same options and format
-version; battery files are separate.
+format v4 adds the cartridge GPIO transaction and keypad IRQ sample to the
+selected options, keypad preference latch, filter history and frameskip phase.
+Restore requires the same options and format version; battery files are separate.
 
-**Done for the declared scope:** every frozen case matches from cold load to
+**Last verified baseline:** every frozen case matched from cold load to
 its expected endpoint on video, audio, AV and shutdown with no blockers.
 Require ROM-free checks, native/export parity, reset, restore and persistence
 checks separately. Report the build, lock digest, coverage gaps and failures.
 No claim of physical hardware equivalence follows from these comparisons.
+
+## Cartridge clock
+
+Behavioral references reviewed: mGBA 0.10.5, revision
+`26b7884bc25a5933960f3cdcd98bac1ae14d42e2` ([MPL-2.0](https://github.com/mgba-emu/mgba/blob/26b7884bc25a5933960f3cdcd98bac1ae14d42e2/LICENSE)).
+See its [GPIO protocol](https://github.com/mgba-emu/mgba/blob/26b7884bc25a5933960f3cdcd98bac1ae14d42e2/src/gba/cart/gpio.c),
+`src/gba/{memory,savedata,gba,io}.c` and `src/platform/libretro/libretro.c`.
+The Rust implementation is independent. The reference samples local time;
+we use emulated cycles and allow guest time writes. No host time, timezone,
+cartridge whitelist or mGBA save trailer is used.
+
+- Detect an aligned `SIIRTC_Vnnn` independently of the backup chip. Expose
+  halfword GPIO data, direction and read-enable at `080000C4/C6/C8`.
+  Support serial reset, control, calendar and time. Reads latch once per
+  command. No forced IRQ, alarm, light sensor or unmarked-board detection.
+- The SDK RTC region is 12 bytes. Offsets 0–6 are binary year (00–99 from
+  2000), month, day, weekday (Sunday = 0), hour (0–23), minute and second.
+  Byte 7 is control (initially `0x40`), 8–10 are the little-endian divider
+  modulo 16,777,216 cycles and 11 is format version 1. Invalid dates or
+  versions restart at the initial epoch. Only the wire protocol uses BCD.
+- Calendar, control and fraction survive reset. The v4 machine image retains
+  pin state, shift position, latched reply and timeline anchor, not persistent
+  storage. Match the machine image with both host regions for replay. The
+  [serial tests](tests/rtc.rs) and [ARM probe](tests/probes/rtc.s) use no
+  private inputs. This is not a frozen gameplay or offline-time claim.

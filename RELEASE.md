@@ -18,8 +18,9 @@ the locked dependencies on the first build.
 
 This product versions independently of Retroflux and other
 cores. Keep the SDK and Lab at the same published Git commit; update all pin
-references and the lockfile together. The current [snapshot format](src/state.rs)
-is v3, independent of the product version and libretro API v1.
+references and the lockfile together. The [snapshot format](src/state.rs)
+is v3 in v0.1.0 and v4 on the development branch. Snapshots are not
+interchangeable across those versions.
 
 ## Check the actual export
 

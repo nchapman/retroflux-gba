@@ -180,13 +180,71 @@ fn rejected_states_keep_the_cartridge_battery_and_replay_intact() {
 }
 
 #[test]
-fn version_three_wire_image() {
-    // Full image from the original v3 codec, including its SHA-256 trailer.
+fn version_four_wire_image() {
+    // Full image from the original v4 codec, including its SHA-256 trailer.
     let mut core = Core::load(Content::Bytes(&[0; 256])).unwrap();
     core.machine.run_frame();
     let image = snapshot(&core);
     assert_eq!(
         blake3::hash(&image).to_hex().as_str(),
-        "7fe7aa2cb031cc369312ed7810b09923859efab0d7d54a4d4f2776ec66519e40"
+        "9d60818ad0dd04e6a200d12cef2eb37d3468f5db769b98c13a62ea6c0417ab7c"
     );
+}
+
+#[test]
+fn rtc_read_resumes_mid_byte_with_the_original_latch() {
+    let mut rom = [0; 256];
+    rom[224..235].copy_from_slice(b"SIIRTC_V001");
+    let mut core = Core::load(Content::Bytes(&rom)).unwrap();
+    let data = 0x0800_00c4;
+    let write = |g: &mut gba::Gba, value| {
+        g.sys.write16(&mut g.cpu, data, value);
+    };
+    let g = &mut core.machine;
+    g.sys.write16(&mut g.cpu, data + 4, 1);
+    g.sys.write16(&mut g.cpu, data + 2, 7);
+    write(g, 1);
+    write(g, 5);
+    for i in (0..8).rev() {
+        let pins = 4 | ((0x63 >> i & 1) << 1);
+        write(g, pins);
+        write(g, pins | 1);
+    }
+    g.sys.write16(&mut g.cpu, data + 2, 5);
+    let nibble = |g: &mut gba::Gba| {
+        let mut result = 0;
+        for i in 0..4 {
+            write(g, 4);
+            write(g, 5);
+            result |= ((g.sys.read16(&g.cpu, data) >> 1) & 1) << i;
+        }
+        result
+    };
+    assert_eq!(nibble(g), 0);
+    let state = snapshot(&core);
+    assert_eq!(nibble(&mut core.machine), 4);
+    core.reset();
+    core.unserialize(&state).unwrap();
+    assert_eq!(nibble(&mut core.machine), 4);
+}
+
+#[test]
+fn rtc_restore_rejects_mismatched_hardware_and_stale_time_anchors() {
+    let mut rom = [0; 256];
+    rom[224..235].copy_from_slice(b"SIIRTC_V001");
+    let mut core = Core::load(Content::Bytes(&rom)).unwrap();
+    let before = snapshot(&core);
+    let mut invalid = Core::load(Content::Bytes(&rom)).unwrap();
+    invalid
+        .machine
+        .sys
+        .mem
+        .rtc
+        .as_mut()
+        .unwrap()
+        .advance(1 << 24);
+    assert!(core.unserialize(&snapshot(&invalid)).is_err());
+    invalid.machine.sys.mem.rtc = None;
+    assert!(core.unserialize(&snapshot(&invalid)).is_err());
+    assert_eq!(snapshot(&core), before);
 }

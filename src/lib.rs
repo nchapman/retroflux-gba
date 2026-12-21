@@ -223,9 +223,17 @@ impl Emulator for Core {
         if !self.machine.sys.mem.rom.is_empty() {
             self.machine.sys.mem.save.import(frame.save_ram())?;
         }
+        if let Some(rtc) = &mut self.machine.sys.mem.rtc {
+            let mut bytes = [0; gba::rtc::STORAGE_BYTES];
+            frame.copy_rtc_into(&mut bytes)?;
+            rtc.import(bytes);
+        }
         self.machine.set_keys(pressed);
         self.machine.run_frame();
         self.machine.sys.mem.save.export(frame.save_ram());
+        if let Some(rtc) = &self.machine.sys.mem.rtc {
+            frame.copy_rtc_from(&rtc.export())?;
+        }
         frame.present_rgb565(
             &self.machine.sys.video.output,
             gba::WIDTH as u32,
@@ -266,6 +274,20 @@ impl Emulator for Core {
 
     fn init_save_ram(&self, bytes: &mut [u8]) {
         bytes.fill(0xff);
+    }
+
+    fn rtc_bytes(&self) -> usize {
+        if self.machine.sys.mem.rtc.is_some() {
+            gba::rtc::STORAGE_BYTES
+        } else {
+            0
+        }
+    }
+
+    fn init_rtc(&self, bytes: &mut [u8]) {
+        if let Some(rtc) = &self.machine.sys.mem.rtc {
+            bytes.copy_from_slice(&rtc.export());
+        }
     }
 
     fn state_bytes(&self) -> usize {

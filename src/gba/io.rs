@@ -243,6 +243,11 @@ pub fn write(sys: &mut System, cpu: &mut Cpu, address: u32, value: u16) {
         SOUNDCNT_X => write_master_sound(sys, value),
         SOUNDBIAS => write_bias(sys, cpu, value),
         KEYCNT => {
+            // Newly selected held keys must count as a change in AND mode.
+            let added = value & !sys.reg(KEYCNT) & 0x3ff;
+            if added & !sys.keys != 0 {
+                sys.keypad_match = None;
+            }
             sys.set_reg(KEYCNT, value & 0xC3FF);
             test_keypad_irq(sys);
         }
@@ -451,7 +456,11 @@ pub fn test_keypad_irq(sys: &mut System) {
     } else {
         active != 0
     };
-    if trigger {
+    // The pinned machine repeats OR requests, but suppresses identical
+    // complete key samples in AND mode until the combination changes.
+    let repeated = sys.keypad_match == Some(sys.keys);
+    sys.keypad_match = trigger.then_some(sys.keys);
+    if trigger && (keycnt & 0x8000 == 0 || !repeated) {
         sys.raise_irq(IRQ_KEYPAD, 0);
     }
 }
