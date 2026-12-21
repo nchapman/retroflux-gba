@@ -1,6 +1,7 @@
 # Retroflux GBA v0.1 release preparation
 
-**[Download v0.1.0](https://github.com/nchapman/retroflux-gba/releases/tag/v0.1.0).**
+[Source v0.2.0](https://github.com/nchapman/retroflux-gba/tree/v0.2.0) is a source tag. See the [README](README.md) for build instructions.
+The downloads below are for **[v0.1.0](https://github.com/nchapman/retroflux-gba/releases/tag/v0.1.0)**.
 Choose the ZIP for your operating system and CPU. Verify its SHA-256 using
 `SHA256SUMS-linux` for Linux or `SHA256SUMS-binaries` for macOS and Windows.
 Extract it into a new folder.
@@ -19,7 +20,7 @@ the locked dependencies on the first build.
 This product versions independently of Retroflux and other
 cores. Keep the SDK and Lab at the same published Git commit; update all pin
 references and the lockfile together. The [snapshot format](src/state.rs)
-is v3 in v0.1.0 and v4 on the development branch. Snapshots are not
+is v3 in v0.1.0 and v4 in v0.2.0. Snapshots are not
 interchangeable across those versions.
 
 ## Check the actual export

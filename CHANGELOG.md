@@ -1,6 +1,6 @@
 # Retroflux GBA changelog
 
-## 0.2.0-rc.1 — unreleased
+## 0.2.0 — 2026-12-21
 
 - Add an emulated-time clock for marked RTC cartridges. Keep the separate
   clock file with the battery save. Machine snapshots now use v4 and reject

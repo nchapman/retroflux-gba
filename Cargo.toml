@@ -19,7 +19,7 @@ retroflux-libretro = { git = "https://github.com/nchapman/retroflux.git", rev = 
 retroflux-test-host = { git = "https://github.com/nchapman/retroflux.git", rev = "5f0edbb64e400f819bf04ff0456f3364cce81fd8" }
 
 [workspace.package]
-version = "0.2.0-rc.1"
+version = "0.2.0"
 edition = "2024"
 license = "GPL-2.0-only"
 publish = false

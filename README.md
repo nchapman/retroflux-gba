@@ -1,6 +1,6 @@
 # retroflux-gba
 
-[Download v0.1.0](https://github.com/nchapman/retroflux-gba/releases/tag/v0.1.0) · [Core installation](RELEASE.md)
+[Source v0.2.0](https://github.com/nchapman/retroflux-gba/tree/v0.2.0) · [Binaries v0.1.0](https://github.com/nchapman/retroflux-gba/releases/tag/v0.1.0) · [Core installation](RELEASE.md)
 
 A Rust Game Boy Advance emulator tested against a pinned mGBA build on
 50 frozen gameplay routes (148,680 frames). See the [architecture plan](PLAN.md)
@@ -11,9 +11,8 @@ and [roadmap](ROADMAP.md) for scope and verification.
 and `libretro/` exports the same implementation. The checks below need no
 game ROMs or reference core.
 
-This development branch uses checked CPU decoders. The SDK and Lab pin
-`5f0edbb` is local: Cargo needs the revision cached or a trusted local
-Retroflux checkout configured as its Git source.
+The core uses checked CPU decoders. Cargo fetches the SDK and Lab at
+revision `5f0edbb` from GitHub.
 
 ## Build from source
 
@@ -71,8 +70,8 @@ and limits](PLAN.md#cartridge-clock).
 ## Development and verification
 
 Run `mise run lab -- suite list` to see gameplay suites. The first Lab run
-builds the pinned revision with Cargo and caches it across projects. The
-same local Git source requirement applies to Lab. For a trusted development build, set
+builds the pinned revision with Cargo and caches it across projects.
+For a trusted development build, set
 `RETROFLUX_LAB` to its executable path.
 
 See [quality checks](docs/quality.md) for coverage, dependency audits,
