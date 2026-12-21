@@ -52,10 +52,10 @@ pub(super) fn run_step<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System) {
     cpu.cycles += cycles;
 }
 
-#[decoder(16)]
+// A first match on the major family keeps the Thumb hot loop compact.
+#[decoder(16, group = 3)]
 #[inline(always)]
 fn dispatch<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, word: u16, cycles: &mut i64) {
-    let opcode = u32::from(word);
     match word {
         Lsl("00000 amount:u5 rm:r3 rd:r3") => immediate_shift(cpu, Shift::Lsl, rm, rd, amount),
         Lsr("00001 amount:u5 rm:r3 rd:r3") => immediate_shift(cpu, Shift::Lsr, rm, rd, amount),
@@ -72,14 +72,22 @@ fn dispatch<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, word: u16, cycles
         Immediate("001 .. ... ........") => immediate_op(cpu, word),
         Alu("010000 .... ... ...") => alu(cpu, sys, word, cycles),
         HighRegister("010001 .. .... ....") => high_register(cpu, sys, word, cycles),
-        Literal("01001 ... ........") => load_pc_relative(cpu, sys, opcode, cycles),
-        RegisterTransfer("0101 ... ... ... ...") => {
-            load_store_register(cpu, sys, word, cycles);
+        Literal("01001 rd:r3 offset:u8") => {
+            let address = literal_address(cpu.r[PC], offset);
+            cpu.r[rd] = sys.load32(cpu, address, cycles);
             *cycles += region_adjust(sys, cpu);
         }
-        ImmediateTransfer("011 .. ..... ... ...") => load_store_immediate(cpu, sys, opcode, cycles),
-        Halfword("1000 load:bool ..... ... rd:r3") => {
-            let address = immediate_address(cpu, opcode, 1);
+        RegisterTransfer("0101 ... rm:r3 rn:r3 rd:r3") => {
+            let address = cpu.r[rn].wrapping_add(cpu.r[rm]);
+            load_store_register(cpu, sys, word, rd, address, cycles);
+            *cycles += region_adjust(sys, cpu);
+        }
+        ImmediateTransfer("011 byte:bool load:bool offset:u5 rn:r3 rd:r3") => {
+            let address = cpu.r[rn].wrapping_add(if byte { offset } else { offset << 2 });
+            transfer_word_byte(cpu, sys, load, rd, address, byte, cycles);
+        }
+        Halfword("1000 load:bool offset:u5 rn:r3 rd:r3") => {
+            let address = cpu.r[rn].wrapping_add(offset << 1);
             if load {
                 cpu.r[rd] = sys.load16(cpu, address, cycles);
             } else {
@@ -89,19 +97,17 @@ fn dispatch<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, word: u16, cycles
         }
         StackRelative("1001 load:bool rd:r3 offset:u8") => {
             let address = cpu.r[SP].wrapping_add(offset << 2);
-            if load {
-                cpu.r[rd] = sys.load32(cpu, address, cycles);
-            } else {
-                sys.store32(cpu, address, cpu.r[rd], cycles);
-            }
-            *cycles += region_adjust(sys, cpu);
+            transfer_word_byte(cpu, sys, load, rd, address, false, cycles);
         }
         Address("1010 stack:bool rd:r3 offset:u8") => {
             let base = if stack { cpu.r[SP] } else { cpu.r[PC] & !3 };
             cpu.r[rd] = base.wrapping_add(offset << 2);
         }
         Misc("1011 .... ........") => misc(cpu, sys, word, cycles),
-        BlockTransfer("1100 . ... ........") => block_transfer(cpu, sys, opcode, cycles),
+        BlockTransfer("1100 load:bool rb:r3 list:b8") => {
+            let mode = if load { Block::LDM } else { Block::STM };
+            block_transfer(cpu, sys, rb, u16::from(list), mode, cycles);
+        }
         Conditional("1101 .... ........") => conditional::<FOLD>(cpu, sys, word, cycles),
         Branch("11100 offset:s11") => {
             *cycles += cpu.write_pc(sys, cpu.r[PC].wrapping_add(offset << 1));
@@ -256,20 +262,17 @@ fn high_register(cpu: &mut Cpu, sys: &mut System, word: u16, cycles: &mut i64) {
     }
 }
 
-#[inline(always)]
-fn load_pc_relative(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
-    let rd = (opcode >> 8 & 7) as usize;
-    let address = literal_address(cpu.r[PC], opcode);
-    cpu.r[rd] = sys.load32(cpu, address, cycles);
-    *cycles += region_adjust(sys, cpu);
-}
-
 /// Format 7: register-offset transfers; bits 11-9 select the access.
 #[decoder(16)]
 #[inline(always)]
-fn load_store_register(cpu: &mut Cpu, sys: &mut System, word: u16, cycles: &mut i64) {
-    let rd = (word & 7) as usize;
-    let address = cpu.r[(word >> 3 & 7) as usize].wrapping_add(cpu.r[(word >> 6 & 7) as usize]);
+fn load_store_register(
+    cpu: &mut Cpu,
+    sys: &mut System,
+    word: u16,
+    rd: usize,
+    address: u32,
+    cycles: &mut i64,
+) {
     match word {
         Str(".... 000 ... ... ...") => sys.store32(cpu, address, cpu.r[rd], cycles),
         Strh(".... 001 ... ... ...") => sys.store16(cpu, address, cpu.r[rd] as u16, cycles),
@@ -279,36 +282,22 @@ fn load_store_register(cpu: &mut Cpu, sys: &mut System, word: u16, cycles: &mut 
         Ldrh(".... 101 ... ... ...") => cpu.r[rd] = sys.load16(cpu, address, cycles),
         Ldrb(".... 110 ... ... ...") => cpu.r[rd] = sys.load8(cpu, address, cycles),
         Ldrsh(".... 111 ... ... ...") => {
-            let value = sys.load16(cpu, address, cycles);
-            cpu.r[rd] = if address & 1 != 0 {
-                value as i8 as u32
-            } else {
-                value as i16 as u32
-            };
+            cpu.r[rd] = super::load_signed_halfword(cpu, sys, address, cycles);
         }
     }
-}
-
-#[inline(always)]
-fn load_store_immediate(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
-    let rd = (opcode & 7) as usize;
-    let byte = opcode & 0x1000 != 0;
-    let address = immediate_address(cpu, opcode, if byte { 0 } else { 2 });
-    transfer_word_byte(cpu, sys, opcode, rd, address, byte, cycles);
-    *cycles += region_adjust(sys, cpu);
 }
 
 #[inline(always)]
 fn transfer_word_byte(
     cpu: &mut Cpu,
     sys: &mut System,
-    opcode: u32,
+    load: bool,
     rd: usize,
     address: u32,
     byte: bool,
     cycles: &mut i64,
 ) {
-    if opcode & 0x0800 != 0 {
+    if load {
         cpu.r[rd] = if byte {
             sys.load8(cpu, address, cycles)
         } else {
@@ -319,6 +308,7 @@ fn transfer_word_byte(
     } else {
         sys.store32(cpu, address, cpu.r[rd], cycles);
     }
+    *cycles += region_adjust(sys, cpu);
 }
 
 #[decoder(16)]
@@ -362,23 +352,20 @@ fn push_pop(cpu: &mut Cpu, sys: &mut System, list: u16, mode: Block, cycles: &mu
     }
 }
 
-fn block_transfer(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
-    let rb = (opcode >> 8 & 7) as usize;
-    let list = (opcode & 0xFF) as u16;
-    let mode = if opcode & 0x0800 != 0 {
-        Block::LDM
-    } else {
-        Block::STM
-    };
+fn block_transfer(
+    cpu: &mut Cpu,
+    sys: &mut System,
+    rb: usize,
+    list: u16,
+    mode: Block,
+    cycles: &mut i64,
+) {
     let end = sys.transfer_block(cpu, cpu.r[rb], list, mode, cycles);
     *cycles += region_adjust(sys, cpu);
-    if mode == Block::LDM {
-        if list == 0 {
-            *cycles += cpu.write_pc(sys, cpu.r[PC]);
-        } else if list & 1 << rb == 0 {
-            cpu.r[rb] = end;
-        }
-    } else {
+    if mode.load && list == 0 {
+        // The empty-list load transfers PC, not a low register.
+        *cycles += cpu.write_pc(sys, cpu.r[PC]);
+    } else if !mode.load || list & (1 << rb) == 0 {
         cpu.r[rb] = end;
     }
 }
@@ -418,15 +405,15 @@ fn immediate_address(cpu: &Cpu, op: u32, scale: u32) -> u32 {
     base.wrapping_add((op >> 6 & 31) << scale)
 }
 
-fn literal_address(pc: u32, op: u32) -> u32 {
-    (pc & !3).wrapping_add((op & 0xff) << 2)
+fn literal_address(pc: u32, offset: u32) -> u32 {
+    (pc & !3).wrapping_add(offset << 2)
 }
 
 fn stable_load(cpu: &Cpu, sys: &System, op: u32) -> bool {
     let scale = match op >> 11 {
         9 => {
             // The probe runs before the decoder advances the Thumb pipeline.
-            let address = literal_address(cpu.r[PC].wrapping_add(2), op);
+            let address = literal_address(cpu.r[PC].wrapping_add(2), op & 0xff);
             return (8..=13).contains(&(address >> 24));
         }
         13 => 2,
@@ -562,8 +549,7 @@ fn ram_poll(cpu: &mut Cpu, sys: &mut System, target: u32) -> Option<([u32; 8], u
     if load >> 11 != 17 || (flag != mask & 7 && flag != mask >> 3 & 7) {
         return None;
     }
-    let base = cpu.r[(load >> 3 & 7) as usize];
-    let address = base.wrapping_add((load >> 6 & 31) * 2);
+    let address = immediate_address(cpu, load, 1);
     // External RAM polling has bus waits that affect event dispatch.
     if address >> 24 != 3
         || cpu.cpsr & super::PSR_I != 0
@@ -604,6 +590,57 @@ mod tests {
         cpu.set_execution_mode(true);
         cpu.jump(sys, CODE);
         cpu
+    }
+
+    #[test]
+    fn transfer_offsets_scale_by_width_and_rotate_before_extension() {
+        let mut sys = System::new(vec![]);
+        let data = CODE + 0x200;
+        // Same encoded immediate (3) in LDR, LDRB and LDRH; then LDRSH [r1,r2].
+        for (op, expected) in [
+            (0x68c8, 0x4411_2233),
+            (0x78c8, 0x77),
+            (0x88c8, 0x5a00_0080),
+            (0x5e88, 0xffff_ff80),
+        ] {
+            let mut cpu = instruction(&mut sys, op);
+            sys.write32(&mut cpu, data + 12, 0x1122_3344);
+            sys.write32(&mut cpu, data + 4, 0x805a_0077);
+            cpu.r[1] = data + 1;
+            cpu.r[2] = 6;
+            step(&mut cpu, &mut sys);
+            assert_eq!((cpu.r[0], cpu.cycles), (expected, 3), "{op:04x}");
+        }
+    }
+
+    #[test]
+    fn multiple_transfers_store_the_old_base_but_keep_a_loaded_base() {
+        let mut sys = System::new(vec![]);
+        let data = CODE + 0x200;
+        let mut cpu = instruction(&mut sys, 0xc10a); // stmia r1!,{r1,r3}
+        cpu.r[1] = data;
+        cpu.r[3] = 99;
+        step(&mut cpu, &mut sys);
+        assert_eq!((cpu.r[1], cpu.cycles), (data + 8, 3));
+        let mut cpu = instruction(&mut sys, 0xc90a); // ldmia r1!,{r1,r3}
+        cpu.r[1] = data;
+        step(&mut cpu, &mut sys);
+        assert_eq!((cpu.r[1], cpu.r[3], cpu.cycles), (data, 99, 4));
+    }
+
+    #[test]
+    fn pop_loads_pc_last_then_refills_in_thumb_state() {
+        let mut sys = System::new(vec![]);
+        let mut cpu = instruction(&mut sys, 0xbd08); // pop {r3,pc}
+        cpu.r[SP] = CODE + 0x100;
+        sys.write32(&mut cpu, CODE + 0x100, 42);
+        sys.write32(&mut cpu, CODE + 0x104, CODE + 0x203);
+        sys.write16(&mut cpu, CODE + 0x202, 0x1234);
+        sys.write16(&mut cpu, CODE + 0x204, 0x5678);
+        step(&mut cpu, &mut sys);
+        assert_eq!((cpu.r[3], cpu.r[SP]), (42, CODE + 0x108));
+        assert_eq!((cpu.r[PC], cpu.cycles), (CODE + 0x204, 6));
+        assert_eq!(cpu.prefetch.map(|word| word as u16), [0x1234, 0x5678]);
     }
 
     #[test]

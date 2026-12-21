@@ -11,6 +11,18 @@ pub mod t16;
 
 use crate::gba::System;
 
+/// LDRSH always performs a halfword access. At odd addresses the bus rotates
+/// the addressed byte into the low lane, and only that byte is sign extended.
+#[inline(always)]
+fn load_signed_halfword(cpu: &Cpu, sys: &mut System, address: u32, cycles: &mut i64) -> u32 {
+    let value = sys.load16(cpu, address, cycles);
+    if address & 1 == 0 {
+        value as i16 as u32
+    } else {
+        value as i8 as u32
+    }
+}
+
 /// Register index of the stack pointer.
 pub const SP: usize = 13;
 /// Register index of the link register.

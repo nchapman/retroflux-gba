@@ -74,9 +74,12 @@ fn dispatch<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycl
         Immediate(".... 001 ..... .... .... .... .... ....") => {
             data_processing(cpu, sys, opcode, cycles)
         }
-        Single(".... 01 ...... .... .... .... .... ....") => load_store(cpu, sys, opcode, cycles),
-        BlockTransfer(".... 100 ..... .... .... .... .... ....") => {
-            block_transfer(cpu, sys, opcode, cycles)
+        Single(".... 01 ...... rn:r4 rd:r4 .... .... ....") => {
+            single_transfer::<false>(cpu, sys, opcode, rn, rd, cycles)
+        }
+        BlockTransfer(".... 100 before:bool up:bool .. load:bool rn:r4 list:u16") => {
+            let block = Block { load, before, up };
+            block_transfer(cpu, sys, opcode, rn, list as u16, block, cycles)
         }
         Branch(".... 101 ..... .... .... .... .... ....") => {
             *cycles += branch(cpu, sys, opcode);
@@ -166,10 +169,10 @@ fn run_iwram(cpu: &mut Cpu, sys: &mut System) {
                     // Specialize ordinary transfers without PC writeback or refill.
                     let mut elapsed = 1;
                     if op & 0x0c00_0000 == 0x0400_0000 && rn != PC && rd != PC {
-                        load_store(cpu, sys, op, &mut elapsed);
+                        single_transfer::<false>(cpu, sys, op, rn, rd, &mut elapsed);
                         cpu.cycles += elapsed;
                     } else if op & 0x0e00_0090 == 0x90 && op & 0x60 != 0 && rn != PC && rd != PC {
-                        halfword_transfer(cpu, sys, op, &mut elapsed);
+                        single_transfer::<true>(cpu, sys, op, rn, rd, &mut elapsed);
                         cpu.cycles += elapsed;
                     } else {
                         execute::<true>(cpu, sys, op, 1);
@@ -236,12 +239,14 @@ fn register_group(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64
             multiply_long(cpu, sys, opcode, cycles)
         }
         // As in the guest's SWP/SWPB aliases, bit 21 is ignored.
-        Swap(".... 000 10..0 .... .... 0000 1001 ....") => swap(cpu, sys, opcode, cycles),
-        Halfword(".... 000 ..... .... .... .... 1011 ....") => {
-            halfword_transfer(cpu, sys, opcode, cycles)
+        Swap(".... 000 10 byte:bool .0 rn:r4 rd:r4 0000 1001 rm:r4") => {
+            swap(cpu, sys, rn, rd, rm, byte, cycles)
         }
-        Signed(".... 000 ..... .... .... .... 11.1 ....") => {
-            halfword_transfer(cpu, sys, opcode, cycles)
+        Halfword(".... 000 ..... rn:r4 rd:r4 .... 1011 ....") => {
+            single_transfer::<true>(cpu, sys, opcode, rn, rd, cycles)
+        }
+        Signed(".... 000 ..... rn:r4 rd:r4 .... 11.1 ....") => {
+            single_transfer::<true>(cpu, sys, opcode, rn, rd, cycles)
         }
         _ => cpu.raise_undefined(sys),
     }
@@ -454,34 +459,28 @@ fn multiply_long(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64)
     *cycles += region_adjust(sys, cpu);
 }
 
-/// Base, offset and direction of a mode 2/3 address.
-fn addressing(cpu: &Cpu, opcode: u32, offset: u32) -> (u32, u32, bool) {
-    let rn = (opcode >> 16 & 0xF) as usize;
-    let subtract = opcode & 0x0080_0000 == 0;
-    (cpu.r[rn], offset, subtract)
-}
-
 #[inline(always)]
-fn scaled_offset(cpu: &Cpu, opcode: u32) -> u32 {
+fn transfer_offset<const MODE3: bool>(cpu: &Cpu, opcode: u32) -> u32 {
     let rm = (opcode & 0xF) as usize;
+    if MODE3 {
+        // Bit 22 selects a split immediate instead of a register in mode 3.
+        return if opcode & 0x0040_0000 != 0 {
+            (opcode >> 4 & 0xF0) | (opcode & 0xF)
+        } else {
+            cpu.r[rm]
+        };
+    }
+    if opcode & 0x0200_0000 == 0 {
+        return opcode & 0xFFF;
+    }
     let amount = opcode >> 7 & 0x1F;
     Shift::from_bits(opcode >> 5 & 3)
         .immediate(cpu.r[rm], amount, cpu.carry())
         .0
 }
 
-fn effective_address(base: u32, offset: u32, subtract: bool) -> u32 {
-    if subtract {
-        base.wrapping_sub(offset)
-    } else {
-        base.wrapping_add(offset)
-    }
-}
-
-/// Mode 2 writeback: the base gets the indexed address for pre-indexed
-/// writes and the shifted address for post-indexed forms.
-fn writeback(cpu: &mut Cpu, sys: &mut System, opcode: u32, indexed: u32, cycles: &mut i64) {
-    let rn = (opcode >> 16 & 0xF) as usize;
+#[inline(always)]
+fn writeback(cpu: &mut Cpu, sys: &mut System, rn: usize, indexed: u32, cycles: &mut i64) {
     cpu.r[rn] = indexed;
     if rn == PC {
         *cycles += cpu.write_pc(sys, indexed);
@@ -489,77 +488,45 @@ fn writeback(cpu: &mut Cpu, sys: &mut System, opcode: u32, indexed: u32, cycles:
 }
 
 #[inline(always)]
-fn load_store(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
-    let rd = (opcode >> 12 & 0xF) as usize;
-    let pre_indexed = opcode & 0x0100_0000 != 0;
-    let writeback_bit = opcode & 0x0020_0000 != 0;
-    let load = opcode & 0x0010_0000 != 0;
+fn single_transfer<const MODE3: bool>(
+    cpu: &mut Cpu,
+    sys: &mut System,
+    opcode: u32,
+    rn: usize,
+    rd: usize,
+    cycles: &mut i64,
+) {
+    let pre = opcode & 0x0100_0000 != 0;
+    let up = opcode & 0x0080_0000 != 0;
     let byte = opcode & 0x0040_0000 != 0;
-    let offset = if opcode & 0x0200_0000 != 0 {
-        scaled_offset(cpu, opcode)
+    let writes_back = !pre || opcode & 0x0020_0000 != 0;
+    let load = opcode & 0x0010_0000 != 0;
+    let base = cpu.r[rn];
+    let offset = transfer_offset::<MODE3>(cpu, opcode);
+    let indexed = if up {
+        base.wrapping_add(offset)
     } else {
-        opcode & 0xFFF
+        base.wrapping_sub(offset)
     };
-    let (base, offset, subtract) = addressing(cpu, opcode, offset);
-    let indexed = effective_address(base, offset, subtract);
-    let address = if pre_indexed { indexed } else { base };
-    if load && (!pre_indexed || writeback_bit) {
-        writeback(cpu, sys, opcode, indexed, cycles);
-    }
-    let d = if rd == PC {
-        cpu.r[PC].wrapping_add(4)
-    } else {
-        cpu.r[rd]
-    };
+    let address = if pre { indexed } else { base };
+
+    // Write back before a load but after a store. This also orders PC refills
+    // against the data access and lets a load into Rn win over writeback.
     if load {
-        let value = if byte {
+        if writes_back {
+            writeback(cpu, sys, rn, indexed, cycles);
+        }
+        let value = if MODE3 {
+            match opcode >> 5 & 3 {
+                1 => sys.load16(cpu, address, cycles),
+                2 => sys.load8(cpu, address, cycles) as i8 as u32,
+                3 => super::load_signed_halfword(cpu, sys, address, cycles),
+                _ => unreachable!("mode 3 excludes multiply and swap"),
+            }
+        } else if byte {
             sys.load8(cpu, address, cycles)
         } else {
             sys.load32(cpu, address, cycles)
-        };
-        cpu.r[rd] = value;
-        *cycles += region_adjust(sys, cpu);
-        if rd == PC {
-            *cycles += cpu.write_pc(sys, value);
-        }
-    } else {
-        if byte {
-            sys.store8(cpu, address, d as u8, cycles);
-        } else {
-            sys.store32(cpu, address, d, cycles);
-        }
-        *cycles += region_adjust(sys, cpu);
-        if !pre_indexed || writeback_bit {
-            writeback(cpu, sys, opcode, indexed, cycles);
-        }
-    }
-}
-
-#[inline(always)]
-fn halfword_transfer(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
-    let rd = (opcode >> 12 & 0xF) as usize;
-    let pre_indexed = opcode & 0x0100_0000 != 0;
-    let writeback_bit = opcode & 0x0020_0000 != 0;
-    let load = opcode & 0x0010_0000 != 0;
-    let offset = if opcode & 0x0040_0000 != 0 {
-        (opcode >> 4 & 0xF0) | (opcode & 0xF)
-    } else {
-        cpu.r[(opcode & 0xF) as usize]
-    };
-    let (base, offset, subtract) = addressing(cpu, opcode, offset);
-    let indexed = effective_address(base, offset, subtract);
-    let address = if pre_indexed { indexed } else { base };
-    let writes_back = !pre_indexed || writeback_bit;
-    if load && writes_back {
-        writeback(cpu, sys, opcode, indexed, cycles);
-    }
-    if load {
-        let value = match (opcode >> 5 & 3, address & 1) {
-            (1, _) => sys.load16(cpu, address, cycles),
-            (2, _) => sys.load8(cpu, address, cycles) as u8 as i8 as u32,
-            (3, 0) => sys.load16(cpu, address, cycles) as u16 as i16 as u32,
-            (3, _) => sys.load16(cpu, address, cycles) as u8 as i8 as u32,
-            _ => 0,
         };
         cpu.r[rd] = value;
         *cycles += region_adjust(sys, cpu);
@@ -572,21 +539,32 @@ fn halfword_transfer(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut 
         } else {
             cpu.r[rd]
         };
-        sys.store16(cpu, address, d as u16, cycles);
+        if MODE3 {
+            sys.store16(cpu, address, d as u16, cycles);
+        } else if byte {
+            sys.store8(cpu, address, d as u8, cycles);
+        } else {
+            sys.store32(cpu, address, d, cycles);
+        }
         *cycles += region_adjust(sys, cpu);
         if writes_back {
-            writeback(cpu, sys, opcode, indexed, cycles);
+            writeback(cpu, sys, rn, indexed, cycles);
         }
     }
 }
 
-fn swap(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
-    let rm = (opcode & 0xF) as usize;
-    let rd = (opcode >> 12 & 0xF) as usize;
-    let rn = (opcode >> 16 & 0xF) as usize;
+fn swap(
+    cpu: &mut Cpu,
+    sys: &mut System,
+    rn: usize,
+    rd: usize,
+    rm: usize,
+    byte: bool,
+    cycles: &mut i64,
+) {
     let address = cpu.r[rn];
     let d = cpu.r[rm];
-    if opcode & 0x0040_0000 != 0 {
+    if byte {
         let value = sys.load8(cpu, address, cycles);
         sys.store8(cpu, address, d as u8, cycles);
         cpu.r[rd] = value;
@@ -617,31 +595,33 @@ pub fn bx(cpu: &mut Cpu, sys: &mut System, target: u32) -> i64 {
     cpu.write_pc(sys, target & !1)
 }
 
-fn block_transfer(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
-    let rn = (opcode >> 16 & 0xF) as usize;
-    let list = (opcode & 0xFFFF) as u16;
-    let load = opcode & 0x0010_0000 != 0;
+fn block_transfer(
+    cpu: &mut Cpu,
+    sys: &mut System,
+    opcode: u32,
+    rn: usize,
+    list: u16,
+    block: Block,
+    cycles: &mut i64,
+) {
     let writeback_bit = opcode & 0x0020_0000 != 0;
-    let user_bank = opcode & 0x0040_0000 != 0;
-    let before = opcode & 0x0100_0000 != 0;
-    let up = opcode & 0x0080_0000 != 0;
-    let pc_in_list = list & 0x8000 != 0 || list == 0;
+    let loads_pc = block.load && (list & (1 << PC) != 0 || list == 0);
+    let user_bank = opcode & 0x0040_0000 != 0 && !loads_pc;
     let mode = cpu.privilege_mode();
-    if user_bank && !(load && pc_in_list) {
+    if user_bank {
         cpu.set_privilege_mode(MODE_SYSTEM);
     }
-    let block = Block { load, before, up };
     let end = sys.transfer_block(cpu, cpu.r[rn], list, block, cycles);
     if writeback_bit && (list >> rn & 1 == 0) {
         cpu.r[rn] = end;
     }
-    if user_bank && !(load && pc_in_list) {
+    if user_bank {
         cpu.set_privilege_mode(mode);
-    } else if load && pc_in_list && !matches!(mode, MODE_SYSTEM | MODE_USER) {
+    } else if loads_pc && !matches!(mode, MODE_SYSTEM | MODE_USER) {
         cpu.cpsr = cpu.spsr;
         cpu.read_cpsr(sys);
     }
-    if load && pc_in_list {
+    if loads_pc {
         *cycles += cpu.write_pc(sys, cpu.r[PC]);
     }
     *cycles += region_adjust(sys, cpu);
@@ -744,6 +724,100 @@ mod tests {
                 "{op:08x}"
             );
             assert_eq!(cpu.cpsr, MODE_SYSTEM | FLAG_C | FLAG_V | nz, "{op:08x}");
+        }
+    }
+
+    #[test]
+    fn indexed_transfers_use_the_old_source_and_load_over_writeback() {
+        let mut sys = System::new(vec![]);
+        let data = CODE + 0x300;
+        // STR r0,[r0],#4; STRH r0,[r0,#-0x54]!
+        for (op, address, end, stored) in [
+            (0xe480_0004, data, data + 4, data),
+            (0xe160_05b4, data - 0x54, data - 0x54, data & 0xffff),
+        ] {
+            let mut cpu = instruction(&mut sys, op);
+            cpu.r[0] = data;
+            step(&mut cpu, &mut sys);
+            assert_eq!((cpu.r[0], cpu.cycles), (end, 2));
+            assert_eq!(sys.read32(&cpu, address), stored);
+        }
+        // LDR r0,[r0],#4; LDRSH r0,[r0,r1]! (odd address).
+        for (op, expected) in [(0xe490_0004, 0x1234_805a), (0xe1b0_00f1, 0xffff_ff80)] {
+            let mut cpu = instruction(&mut sys, op);
+            sys.write32(&mut cpu, data, 0x1234_805a);
+            cpu.r[0] = data;
+            cpu.r[1] = 1;
+            step(&mut cpu, &mut sys);
+            assert_eq!((cpu.r[0], cpu.cycles), (expected, 3));
+        }
+    }
+
+    #[test]
+    fn pc_writeback_refills_after_the_store() {
+        let mut sys = System::new(vec![]);
+        let mut cpu = instruction(&mut sys, 0xe48f_f000); // str pc,[pc],#0
+        sys.write32(&mut cpu, CODE + 12, 0xdead_beef);
+        step(&mut cpu, &mut sys);
+        // The sequential fetch saw the old word; the refill must see PC+12.
+        assert_eq!(cpu.prefetch, [CODE + 12, 0xdead_beef]);
+        assert_eq!((cpu.r[PC], cpu.cycles), (CODE + 12, 4));
+    }
+
+    #[test]
+    fn swap_reads_before_storing_the_aliased_source() {
+        let mut sys = System::new(vec![]);
+        let data = CODE + 0x100;
+        // SWP/SWPB r1,r1,[r0]: word reads rotate, word writes align.
+        for (op, loaded, stored) in [
+            (0xe100_1091, 0x4411_2233, 0xdead_beef),
+            (0xe140_1091, 0x33, 0x1122_ef44),
+        ] {
+            let mut cpu = instruction(&mut sys, op);
+            sys.write32(&mut cpu, data, 0x1122_3344);
+            cpu.r[0] = data + 1;
+            cpu.r[1] = 0xdead_beef;
+            step(&mut cpu, &mut sys);
+            assert_eq!(
+                (cpu.r[1], sys.read32(&cpu, data), cpu.cycles),
+                (loaded, stored, 4)
+            );
+        }
+    }
+
+    #[test]
+    fn empty_ldm_loads_pc_but_writes_back_sixteen_words() {
+        let mut sys = System::new(vec![]);
+        let mut cpu = instruction(&mut sys, 0xe8b0_0000); // ldmia r0!,{}
+        cpu.r[0] = CODE + 0x100;
+        sys.write32(&mut cpu, CODE + 0x100, CODE + 0x201);
+        sys.write32(&mut cpu, CODE + 0x200, 0x1234_5678);
+        step(&mut cpu, &mut sys);
+        assert_eq!((cpu.r[0], cpu.r[PC]), (CODE + 0x140, CODE + 0x204));
+        assert_eq!((cpu.prefetch[0], cpu.cycles), (0x1234_5678, 20));
+    }
+
+    #[test]
+    fn block_direction_preserves_register_order_and_base_low_bits() {
+        let mut sys = System::new(vec![]);
+        let data = CODE + 0x200;
+        // STM{IA,IB,DA,DB} r0!,{r1,r5,pc}
+        for (op, first, end) in [
+            (0xe8a0_8022, data, data + 12),
+            (0xe9a0_8022, data + 4, data + 12),
+            (0xe820_8022, data - 8, data - 12),
+            (0xe920_8022, data - 12, data - 12),
+        ] {
+            let mut cpu = instruction(&mut sys, op);
+            cpu.r[0] = data + 1;
+            cpu.r[1] = 11;
+            cpu.r[5] = 55;
+            step(&mut cpu, &mut sys);
+            assert_eq!((cpu.r[0], cpu.cycles), (end + 1, 4));
+            assert_eq!(
+                [0, 4, 8].map(|i| sys.read32(&cpu, first + i)),
+                [11, 55, CODE + 12]
+            );
         }
     }
 
