@@ -1,7 +1,7 @@
 //! Shared ARM/Thumb operation helpers: flags, shifter operands and the ALU.
 
 use super::{Cpu, FLAG_C, FLAG_N, FLAG_V, FLAG_Z, PC};
-use retroflux_cpu::Word;
+use retroflux_cpu::{Difference, Word};
 
 #[inline(always)]
 fn nz(value: u32) -> u32 {
@@ -53,10 +53,15 @@ pub(super) fn add(lhs: u32, rhs: u32, carry_in: u32) -> AluResult {
     }
 }
 
-/// ARM C means no borrow on both input and output.
+/// SBC consumes a carry bit (one means no borrow), not a borrow bit.
+#[inline(always)]
+fn sbc<W: Word<Bits = u32> + Clone>(lhs: W, rhs: W, carry_in: W) -> Difference<W, W::Flag> {
+    lhs.sub_flags(rhs, carry_in.is_zero(), 0)
+}
+
 #[inline(always)]
 pub(super) fn sub(lhs: u32, rhs: u32, carry_in: u32) -> AluResult {
-    let diff = lhs.sub_flags(rhs, carry_in == 0, 0);
+    let diff = sbc(lhs, rhs, carry_in);
     AluResult {
         value: diff.value,
         cv: (u32::from(!diff.borrow) << 29) | (u32::from(diff.overflow) << 28),
@@ -226,6 +231,58 @@ mod tests {
         assert_eq!(cpu.cpsr, FLAG_Z | FLAG_C);
         assert_eq!(sub(5, 5, 0).set_flags(&mut cpu), 0xFFFF_FFFF);
         assert_eq!(cpu.cpsr, FLAG_N);
+    }
+
+    #[test]
+    fn recorded_sbc_and_both_instruction_sets_follow_widened_subtraction() {
+        use crate::arm::{MODE_SYSTEM, PSR_I, PSR_T, step};
+        use crate::gba::System;
+        use retroflux_cpu::{operand_cases, record::Expr};
+
+        const CODE: u32 = 0x0300_0000;
+        let mut sys = System::new(vec![]);
+        let mut cpu = Cpu::new();
+        sys.write32(&mut cpu, CODE, 0xe0d0_0007); // ARM SBCS r0,r0,r7
+        sys.write16(&mut cpu, CODE + 4, 0x41b8); // Thumb SBC r0,r7
+
+        let diff = sbc(Expr::Input(0), Expr::Input(1), Expr::Input(2));
+        let values = [0u32, 1, 0x7fff_ffff, 0x8000_0000, 0xffff_fffe, u32::MAX];
+        for (lhs, rhs, c) in operand_cases(values, [0u32, 1]) {
+            let borrow = i64::from(1 - c);
+            let wide = i64::from(lhs) - i64::from(rhs) - borrow;
+            let signed = i64::from(lhs as i32) - i64::from(rhs as i32) - borrow;
+            let value = wide as u32;
+            let overflow = i32::try_from(signed).is_err();
+            let read = |i| [lhs, rhs, c][i];
+            assert_eq!(
+                (
+                    diff.value.eval(read),
+                    diff.borrow.eval(read),
+                    diff.overflow.eval(read)
+                ),
+                (value, wide < 0, overflow),
+                "recorded SBC lhs={lhs:08x} rhs={rhs:08x} C={c}"
+            );
+
+            let flags = (value & FLAG_N)
+                | if value == 0 { FLAG_Z } else { 0 }
+                | if wide >= 0 { FLAG_C } else { 0 }
+                | if overflow { FLAG_V } else { 0 };
+            for (address, state) in [(CODE, 0), (CODE + 4, PSR_T)] {
+                let control = MODE_SYSTEM | PSR_I | state;
+                let mut cpu = cpu_with(control | FLAG_N | FLAG_Z | FLAG_V | (c << 29));
+                cpu.r[0] = lhs;
+                cpu.r[7] = rhs;
+                cpu.jump(&mut sys, address);
+                let op = cpu.prefetch[0];
+                step(&mut cpu, &mut sys);
+                assert_eq!(
+                    (cpu.r[0], cpu.r[7], cpu.cpsr, cpu.cycles),
+                    (value, rhs, control | flags, 1),
+                    "SBC @{address:08x} op={op:08x} r0={lhs:08x} r7={rhs:08x} C={c}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -767,6 +767,46 @@ mod tests {
     }
 
     #[test]
+    fn bl_sign_extends_only_the_prefix_and_refills_after_the_suffix() {
+        // Center the call in the IWRAM mirrors so both extremes have the same waits.
+        const CALL: u32 = 0x0380_0000;
+        let mut sys = System::new(vec![]);
+        for (high, low) in (-1024i32..1024)
+            .map(|h| (h, 0x155))
+            .chain((0..2048).map(|l| (2, l)))
+        {
+            let prefix = 0xf000 | (high as u16 & 0x7ff);
+            let suffix = 0xf800 | low as u16;
+            let base = (CALL + 4).wrapping_add_signed(high * 4096);
+            let target = base + 2 * low;
+            let mut cpu = Cpu::new();
+            sys.write16(&mut cpu, CALL, prefix);
+            sys.write16(&mut cpu, CALL + 2, suffix);
+            sys.write16(&mut cpu, target, 0x2001);
+            sys.write16(&mut cpu, target + 2, 0x2102);
+            cpu.set_execution_mode(true);
+            cpu.jump(&mut sys, CALL);
+            step(&mut cpu, &mut sys);
+            assert_eq!(
+                (cpu.r[LR], cpu.r[PC], cpu.prefetch[0] as u16, cpu.cycles),
+                (base, CALL + 4, suffix, 1),
+                "BL {prefix:04x} {suffix:04x} after prefix"
+            );
+            step(&mut cpu, &mut sys);
+            assert_eq!(
+                (
+                    cpu.r[LR],
+                    cpu.r[PC],
+                    cpu.prefetch.map(|op| op as u16),
+                    cpu.cycles
+                ),
+                (CALL + 5, target + 2, [0x2001, 0x2102], 4),
+                "BL {prefix:04x} {suffix:04x} refill @{target:08x}"
+            );
+        }
+    }
+
+    #[test]
     fn reserved_reverse_selector_does_not_write_or_trap() {
         let mut sys = System::new(vec![]);
         for (op, expected) in [(0xba41, 0x3412_80ab), (0xba81, 7), (0xbac1, 0xffff_80ab)] {
