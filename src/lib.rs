@@ -140,6 +140,9 @@ impl Drain {
 }
 
 impl Emulator for Core {
+    // Core::restore validates a detached machine and drain. Only its infallible
+    // commit transfers live ROM and battery backing or replaces scratch state.
+    const ATOMIC_RESTORE: bool = true;
     const INFO: CoreInfo = CoreInfo {
         name: env!("CARGO_PKG_NAME"),
         version: env!("CARGO_PKG_VERSION"),

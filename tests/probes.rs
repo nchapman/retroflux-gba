@@ -303,7 +303,10 @@ fn filtered_audio_and_skipped_video_resume_in_a_fresh_session() {
     let start = samples.len();
     let checkpoint = host.capture_state().unwrap();
     let mut other = TestHost::<Core>::load(Content::Bytes(&rom)).unwrap();
+    let before = other.capture_state().unwrap();
     assert!(other.restore_state(&checkpoint).is_err());
+    assert_eq!(other.capture_state().unwrap(), before);
+    other.run_frames(1).unwrap();
     let mut restored = load();
     restored.restore_state(&checkpoint).unwrap();
     for _ in 0..5 {

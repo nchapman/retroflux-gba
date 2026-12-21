@@ -202,6 +202,6 @@ Counter series describe executed work, not host time or guest hardware totals:
 
 All distributions retain zero buckets, so Lab can distinguish measured
 inactivity from missing coverage. Select either dispatch counter in the
-timeline to see its related groups. The [decoder profiling workflow](https://github.com/nchapman/retroflux/blob/e06995439b1b34cd99218abf67a425bdcdecceb3/docs/profiling.md#profile-a-cpu-decoder)
+timeline to see its related groups. The [decoder profiling workflow](https://github.com/nchapman/retroflux/blob/5f0edbb64e400f819bf04ff0456f3364cce81fd8/docs/profiling.md#profile-a-cpu-decoder)
 explains how to select contrasting cases and check a proposed optimization.
 Shares describe work, not the fraction of frame time spent in a device.

@@ -151,8 +151,8 @@ fn rejected_states_keep_the_cartridge_battery_and_replay_intact() {
     let rom = [0; 257];
     let mut other = rom;
     other[256] = 1;
-    // Exercise the Emulator directly: a TestHost session is terminal after
-    // an error, even when the underlying core has not been mutated.
+    // Exercise the Emulator directly to inspect the internal battery mirror
+    // before another frame can repopulate it from host storage.
     let mut a = Core::load(Content::Bytes(&rom)).unwrap();
     let b = Core::load(Content::Bytes(&other)).unwrap();
     let mut battery = vec![0xff; a.save_ram_bytes()];

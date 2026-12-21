@@ -10,7 +10,7 @@ frames)**. A reference self-match is not candidate parity.
 Keep Retroflux GB's separation of native machine, SDK adapter and libretro
 export. Do not reuse the GB CPU, display schedule or boot state. Implement
 independently from documented hardware behavior and measured output, not by
-translating mGBA. Use [Retroflux's shared components](https://github.com/nchapman/retroflux/blob/e06995439b1b34cd99218abf67a425bdcdecceb3/docs/authoring-patterns.md)
+translating mGBA. Use [Retroflux's shared components](https://github.com/nchapman/retroflux/blob/5f0edbb64e400f819bf04ff0456f3364cce81fd8/docs/authoring-patterns.md)
 for codecs, inspection and conformance where useful.
 
 ```text
@@ -262,7 +262,10 @@ not a board database. It never applies to pre-existing non-erased saves.
 Reset preserves VRAM and DAC history, unlike a fresh power-on. Snapshot
 format v4 adds the cartridge GPIO transaction and keypad IRQ sample to the
 selected options, keypad preference latch, filter history and frameskip phase.
-Restore requires the same options and format version; battery files are separate.
+Restore requires the same cartridge, options and format version. The decoder
+validates a separate machine before committing. A rejected snapshot leaves the
+SDK and [libretro export](libretro/src/tests.rs) playable with unchanged machine
+state, save RAM and RTC. A frontend may still close a session on rejection.
 
 **Last verified baseline:** every frozen case matched from cold load to
 its expected endpoint on video, audio, AV and shutdown with no blockers.
