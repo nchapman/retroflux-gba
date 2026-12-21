@@ -7,12 +7,13 @@
 
 use super::ops::{
     addition_carry_flags, addition_flags, arm_immediate, arm_shifted_operand, logical_flags,
-    rotate_right, set_nz, subtraction_carry_flags, subtraction_flags,
+    set_nz, subtraction_carry_flags, subtraction_flags,
 };
 use super::{
     Cpu, FLAG_C, LR, MODE_SYSTEM, MODE_USER, PC, PSR_F, PSR_I, PSR_T, advance_pipeline, opcode,
 };
 use crate::gba::{Block, System};
+use retroflux_cpu::decoder;
 
 const PSR_FLAGS: u32 = 0xFF00_0000;
 const PSR_STATE: u32 = PSR_I | PSR_F | PSR_T;
@@ -62,22 +63,28 @@ pub(super) fn run_step<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System) {
 
 #[inline(always)]
 fn execute<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, opcode: u32, mut cycles: i64) {
-    match opcode >> 25 & 7 {
-        // Bits 7 and 4 both set leave the data-processing space: multiplies
-        // (bits 6-5 clear, bits 11-8 = 1001), swaps (bits 11-8 clear) and
-        // halfword transfers (bits 6-5 nonzero).
-        0 if opcode & 0x10 == 0 || opcode & 0x80 == 0 => {
-            data_processing(cpu, sys, opcode, &mut cycles)
+    dispatch::<FOLD>(cpu, sys, opcode, &mut cycles);
+    cpu.cycles += cycles;
+}
+
+#[decoder(32)]
+#[inline(always)]
+fn dispatch<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
+    match opcode {
+        Register(".... 000 ..... .... .... .... .... ....") => {
+            register_group(cpu, sys, opcode, cycles)
         }
-        0 if is_multiply(opcode) => multiply_group(cpu, sys, opcode, &mut cycles),
-        0 if opcode & 0x60 == 0 => cpu.raise_undefined(sys),
-        0 => halfword_transfer(cpu, sys, opcode, &mut cycles),
-        1 => data_processing(cpu, sys, opcode, &mut cycles),
-        2 | 3 => load_store(cpu, sys, opcode, &mut cycles),
-        4 => block_transfer(cpu, sys, opcode, &mut cycles),
-        5 => {
-            cycles += branch(cpu, sys, opcode);
-            cpu.cycles += cycles;
+        Immediate(".... 001 ..... .... .... .... .... ....") => {
+            data_processing(cpu, sys, opcode, cycles)
+        }
+        Single(".... 01 ...... .... .... .... .... ....") => load_store(cpu, sys, opcode, cycles),
+        BlockTransfer(".... 100 ..... .... .... .... .... ....") => {
+            block_transfer(cpu, sys, opcode, cycles)
+        }
+        Branch(".... 101 ..... .... .... .... .... ....") => {
+            *cycles += branch(cpu, sys, opcode);
+            // Publish the full charge before probing the next iteration.
+            cpu.cycles += std::mem::take(cycles);
             if FOLD && matches!(cpu.prefetch[1], 0x8aff_fffd | 0x1aff_fffd) {
                 repeat_countdown(cpu, sys);
             } else if FOLD && opcode == 0xbaff_fffb && cpu.active_region == 0 {
@@ -85,14 +92,11 @@ fn execute<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, opcode: u32, mut c
             } else if FOLD && opcode == 0xbaff_fffc && cpu.active_region == 0 {
                 crate::gba::bios::repeat_ram_fill(cpu, sys);
             }
-            return;
         }
-        // Coprocessor loads, stores and register transfers have no effect.
-        6 => {}
-        _ if opcode & 0x0100_0000 != 0 => sys.swi(cpu, (opcode >> 16) as u8),
-        _ => {}
+        CoprocessorTransfer(".... 110 ..... .... .... .... .... ....") => {}
+        CoprocessorOperation(".... 1110 .... .... .... .... .... ....") => {}
+        Swi(".... 1111 number:b8 .... .... .... ....") => sys.swi(cpu, number),
     }
-    cpu.cycles += cycles;
 }
 
 // MUL only (no accumulate, long result or flag update).
@@ -157,7 +161,7 @@ fn run_iwram(cpu: &mut Cpu, sys: &mut System) {
                 0x00..=0x3f
                     if op & 0x0200_0010 != 0x10 && op & 0x0190_0000 != 0x0100_0000 && rd != PC =>
                 {
-                    data_processing(cpu, sys, op, &mut cycles);
+                    arithmetic(cpu, sys, op, &mut cycles);
                 }
                 _ => {
                     cpu.prefetch = [next, sys.fetch(cpu, pc)];
@@ -219,46 +223,74 @@ fn repeat_countdown(cpu: &mut Cpu, sys: &System) {
     }
 }
 
-/// Multiply, multiply-long and swap encodings: bits 7-4 = 1001 with bits 6-5
-/// clear, plus either bits 11-8 = 1001 (multiply, bit 23 set for the long
-/// forms) or bits 11-8 clear and bit 24 set (swap).
-fn is_multiply(opcode: u32) -> bool {
-    const MULTIPLY: u32 = 0x0F80_00F0;
-    matches!(opcode & MULTIPLY, 0x0000_0090 | 0x0080_0090)
-        || matches!(opcode & 0x0FD0_0FF0, 0x0100_0090 | 0x0140_0090)
-}
-
-/// Bits 7-4 = 1001 with bits 6-5 clear: long multiply, multiply or swap.
-fn multiply_group(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
-    if opcode & 0x0F80_00F0 == 0x0080_0090 {
-        multiply_long(cpu, sys, opcode, cycles);
-    } else if opcode & 0x0100_0000 != 0 {
-        swap(cpu, sys, opcode, cycles);
-    } else {
-        multiply(cpu, sys, opcode, cycles);
+/// Only register forms reserve bit 7 + bit 4 for non-ALU operations.
+#[decoder(32)]
+#[inline(always)]
+fn register_group(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
+    match opcode {
+        ImmediateShift(".... 000 ..... .... .... .... ...0 ....") => {
+            data_processing(cpu, sys, opcode, cycles)
+        }
+        RegisterShift(".... 000 ..... .... .... .... 0..1 ....") => {
+            data_processing(cpu, sys, opcode, cycles)
+        }
+        Multiply(".... 000 00... .... .... .... 1001 ....") => multiply(cpu, sys, opcode, cycles),
+        MultiplyLong(".... 000 01... .... .... .... 1001 ....") => {
+            multiply_long(cpu, sys, opcode, cycles)
+        }
+        // As in the guest's SWP/SWPB aliases, bit 21 is ignored.
+        Swap(".... 000 10..0 .... .... 0000 1001 ....") => swap(cpu, sys, opcode, cycles),
+        Halfword(".... 000 ..... .... .... .... 1011 ....") => {
+            halfword_transfer(cpu, sys, opcode, cycles)
+        }
+        Signed(".... 000 ..... .... .... .... 11.1 ....") => {
+            halfword_transfer(cpu, sys, opcode, cycles)
+        }
+        _ => cpu.raise_undefined(sys),
     }
 }
 
-/// MRS and the register/immediate MSR forms.
-fn is_psr_transfer(opcode: u32) -> bool {
-    opcode & 0x0FBF_0FFF == 0x010F_0000
-        || opcode & 0x0FB0_F000 == 0x0120_F000
-        || opcode & 0x0FB0_F000 == 0x0320_F000
+#[decoder(32)]
+#[inline(always)]
+fn data_processing(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
+    match opcode {
+        TestWithoutS(".... ... 10..0 .... .... .... .... ....") => {
+            test_space(cpu, sys, opcode, cycles)
+        }
+        _ => arithmetic(cpu, sys, opcode, cycles),
+    }
+}
+
+/// With S clear, only a subset of test encodings access status registers.
+#[decoder(32)]
+#[inline(always)]
+fn test_space(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
+    match opcode {
+        Mrs(".... 00010 saved:bool 00 1111 rd:r4 0000 0000 0000") => {
+            cpu.r[rd] = if saved { cpu.spsr } else { cpu.cpsr };
+        }
+        MsrImmediate(".... 00110 .10 .... 1111 .... .... ....") => {
+            write_status(cpu, sys, opcode, arm_immediate(opcode))
+        }
+        MsrRegister(".... 00010 .10 .... 1111 .... .... ....") => {
+            register_status(cpu, sys, opcode, cycles)
+        }
+        _ => arithmetic(cpu, sys, opcode, cycles),
+    }
+}
+
+/// BX occupies one exact sub-encoding of the permissive register MSR space.
+#[decoder(32)]
+#[inline(always)]
+fn register_status(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
+    match opcode {
+        Bx(".... 0001 0010 1111 1111 1111 0001 rm:r4") => *cycles += bx(cpu, sys, cpu.r[rm]),
+        _ => write_status(cpu, sys, opcode, cpu.r[(opcode & 15) as usize]),
+    }
 }
 
 #[inline(always)]
-fn data_processing(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
-    // BX and status transfers occupy the test-op space with S clear.
-    if opcode & 0x0190_0000 == 0x0100_0000 {
-        if opcode & 0x0FFF_FFF0 == 0x012F_FF10 {
-            *cycles += bx(cpu, sys, cpu.r[(opcode & 0xF) as usize]);
-            return;
-        }
-        if is_psr_transfer(opcode) {
-            psr_transfer(cpu, sys, opcode);
-            return;
-        }
-    }
+fn arithmetic(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
     let register_shift = opcode & 0x0200_0010 == 0x0000_0010;
     if register_shift {
         *cycles += 1;
@@ -271,7 +303,7 @@ fn data_processing(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i6
     if rn == PC && register_shift {
         n = n.wrapping_add(4);
     }
-    let kind = opcode >> 21 & 0xF;
+    let kind = (opcode >> 21 & 0xF) as u8;
     // Test operations set flags without an S bit.
     let set_flags = opcode & 0x10_0000 != 0 || matches!(kind, 0x8..=0xB);
     let (result, flags) = alu(kind, n, operand, carry_in);
@@ -306,35 +338,36 @@ enum Flags {
     ReverseSubCarry,
 }
 
+#[decoder(8)]
 #[inline(always)]
-fn alu(kind: u32, n: u32, operand: u32, carry_in: u32) -> (u32, Flags) {
+fn alu(kind: u8, n: u32, operand: u32, carry_in: u32) -> (u32, Flags) {
     let borrow_in = 1 - carry_in;
     match kind {
-        0x0 => (n & operand, Flags::Logical),
-        0x1 => (n ^ operand, Flags::Logical),
-        0x2 => (n.wrapping_sub(operand), Flags::Sub),
-        0x3 => (operand.wrapping_sub(n), Flags::ReverseSub),
-        0x4 => (n.wrapping_add(operand), Flags::Add),
-        0x5 => (
+        And(".... 0000") => (n & operand, Flags::Logical),
+        Eor(".... 0001") => (n ^ operand, Flags::Logical),
+        Sub(".... 0010") => (n.wrapping_sub(operand), Flags::Sub),
+        Rsb(".... 0011") => (operand.wrapping_sub(n), Flags::ReverseSub),
+        Add(".... 0100") => (n.wrapping_add(operand), Flags::Add),
+        Adc(".... 0101") => (
             n.wrapping_add(operand).wrapping_add(carry_in),
             Flags::AddCarry,
         ),
-        0x6 => (
+        Sbc(".... 0110") => (
             n.wrapping_sub(operand).wrapping_sub(borrow_in),
             Flags::SubCarry,
         ),
-        0x7 => (
+        Rsc(".... 0111") => (
             operand.wrapping_sub(n).wrapping_sub(borrow_in),
             Flags::ReverseSubCarry,
         ),
-        0x8 => (n & operand, Flags::Logical),
-        0x9 => (n ^ operand, Flags::Logical),
-        0xA => (n.wrapping_sub(operand), Flags::Sub),
-        0xB => (n.wrapping_add(operand), Flags::Add),
-        0xC => (n | operand, Flags::Logical),
-        0xD => (operand, Flags::Logical),
-        0xE => (n & !operand, Flags::Logical),
-        _ => (!operand, Flags::Logical),
+        Tst(".... 1000") => (n & operand, Flags::Logical),
+        Teq(".... 1001") => (n ^ operand, Flags::Logical),
+        Cmp(".... 1010") => (n.wrapping_sub(operand), Flags::Sub),
+        Cmn(".... 1011") => (n.wrapping_add(operand), Flags::Add),
+        Orr(".... 1100") => (n | operand, Flags::Logical),
+        Mov(".... 1101") => (operand, Flags::Logical),
+        Bic(".... 1110") => (n & !operand, Flags::Logical),
+        Mvn(".... 1111") => (!operand, Flags::Logical),
     }
 }
 
@@ -363,18 +396,8 @@ fn has_spsr(cpu: &Cpu) -> bool {
     !matches!(cpu.privilege_mode(), MODE_SYSTEM | MODE_USER)
 }
 
-fn psr_transfer(cpu: &mut Cpu, sys: &mut System, opcode: u32) {
+fn write_status(cpu: &mut Cpu, sys: &mut System, opcode: u32, operand: u32) {
     let use_spsr = opcode & 0x0040_0000 != 0;
-    let rd = (opcode >> 12 & 0xF) as usize;
-    if opcode & 0x0020_0000 == 0 {
-        cpu.r[rd] = if use_spsr { cpu.spsr } else { cpu.cpsr };
-        return;
-    }
-    let operand = if opcode & 0x0200_0000 != 0 {
-        rotate_right(opcode & 0xFF, (opcode & 0xF00) >> 7)
-    } else {
-        cpu.r[(opcode & 0xF) as usize]
-    };
     let mut mask = 0;
     if opcode & 0x1_0000 != 0 {
         mask |= PSR_CONTROL;
@@ -673,4 +696,87 @@ fn block_transfer(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64
         *cycles += cpu.write_pc(sys, cpu.r[PC]);
     }
     *cycles += region_adjust(sys, cpu);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arm::{FLAG_N, MODE_UNDEFINED};
+
+    const CODE: u32 = 0x0300_0000;
+
+    fn instruction(sys: &mut System, op: u32) -> Cpu {
+        let mut cpu = Cpu::new();
+        sys.write32(&mut cpu, CODE, op);
+        cpu.jump(sys, CODE);
+        cpu
+    }
+
+    #[test]
+    fn bx_is_an_exception_to_register_msr_but_not_immediate_msr() {
+        let mut sys = System::new(vec![]);
+        let mut cpu = instruction(&mut sys, 0xe12f_ff10); // bx r0
+        cpu.r[0] = CODE + 0x101;
+        step(&mut cpu, &mut sys);
+        assert!(cpu.thumb());
+        assert_eq!((cpu.r[PC], cpu.cycles), (CODE + 0x102, 3));
+
+        for op in [0xe12f_f010, 0xe328_f102] {
+            let mut cpu = instruction(&mut sys, op);
+            cpu.r[0] = FLAG_N | MODE_SYSTEM;
+            step(&mut cpu, &mut sys);
+            assert_eq!(cpu.cpsr, FLAG_N | MODE_SYSTEM, "{op:08x}");
+            assert_eq!((cpu.r[PC], cpu.cycles), (CODE + 8, 1));
+        }
+    }
+
+    #[test]
+    fn mrs_requires_the_whole_operand_field() {
+        let mut sys = System::new(vec![]);
+        let mut cpu = instruction(&mut sys, 0xe10f_1000);
+        step(&mut cpu, &mut sys);
+        assert_eq!(cpu.r[1], FLAG_C | MODE_SYSTEM);
+
+        // A nonzero Rm selects a flag-only TST, even with S clear.
+        let mut cpu = instruction(&mut sys, 0xe10f_1002);
+        cpu.r[1] = 42;
+        step(&mut cpu, &mut sys);
+        assert_eq!(cpu.r[1], 42);
+        assert_ne!(cpu.cpsr & crate::arm::FLAG_Z, 0);
+    }
+
+    #[test]
+    fn multiply_width_and_swap_register_holes() {
+        let mut sys = System::new(vec![]);
+        // MUL and UMULL with the same Rs and Rm; Rs need not be zero.
+        for (op, hi) in [(0xe002_0190, 0), (0xe083_2190, 1)] {
+            let mut cpu = instruction(&mut sys, op);
+            cpu.r[0] = u32::MAX;
+            cpu.r[1] = 2;
+            step(&mut cpu, &mut sys);
+            assert_eq!((cpu.r[2], cpu.r[3]), (0xffff_fffe, hi));
+        }
+        let data = CODE + 0x100;
+        for op in [0xe100_2091, 0xe120_2091] {
+            let mut cpu = instruction(&mut sys, op);
+            sys.write32(&mut cpu, data, 42);
+            cpu.r[0] = data;
+            cpu.r[1] = 7;
+            step(&mut cpu, &mut sys);
+            assert_eq!((cpu.r[2], sys.read32(&cpu, data)), (42, 7));
+        }
+        // Nonzero bits 11:8, or bit 20 set, cannot encode a swap.
+        for op in [0xe100_2191, 0xe110_2091] {
+            let mut cpu = instruction(&mut sys, op);
+            step(&mut cpu, &mut sys);
+            assert_eq!(cpu.mode(), MODE_UNDEFINED);
+            assert_eq!((cpu.r[LR], cpu.r[PC], cpu.cycles), (CODE + 4, 8, 3));
+        }
+        let mut cpu = instruction(&mut sys, 0x0110_2091); // EQ fails before the trap
+        step(&mut cpu, &mut sys);
+        assert_eq!(
+            (cpu.mode(), cpu.r[PC], cpu.cycles),
+            (MODE_SYSTEM, CODE + 8, 1)
+        );
+    }
 }

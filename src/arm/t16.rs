@@ -13,6 +13,7 @@ use super::ops::{
 };
 use super::{Cpu, FLAG_C, LR, PC, SP, advance_pipeline, opcode};
 use crate::gba::{Block, System};
+use retroflux_cpu::decoder;
 
 fn prefetch_cycles(sys: &System, cpu: &Cpu) -> i64 {
     1 + sys.code_waits(cpu).1
@@ -22,11 +23,6 @@ fn prefetch_cycles(sys: &System, cpu: &Cpu) -> i64 {
 fn region_adjust(sys: &System, cpu: &Cpu) -> i64 {
     let (nonseq, seq) = sys.code_waits(cpu);
     nonseq - seq
-}
-
-/// Sign-extended 11-bit branch field, as a byte displacement (halfwords × 2).
-fn branch_offset(value: u32) -> i32 {
-    (value << 21) as i32 >> 20
 }
 
 /// Execute one Thumb instruction.
@@ -55,86 +51,112 @@ pub(super) fn run_step<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System) {
         return;
     }
     advance_pipeline(cpu, sys);
-    match opcode >> 13 {
-        0 => shift_or_add_sub(cpu, opcode, &mut cycles, sys),
-        1 => immediate_op(cpu, opcode),
-        2 if opcode & 0x1000 != 0 => load_store_register(cpu, sys, opcode, &mut cycles),
-        2 => match opcode >> 10 & 3 {
-            0 => alu(cpu, sys, opcode, &mut cycles),
-            1 => high_register(cpu, sys, opcode, &mut cycles),
-            _ => load_pc_relative(cpu, sys, opcode, &mut cycles),
-        },
-        3 => load_store_immediate(cpu, sys, opcode, &mut cycles),
-        4 => halfword_or_stack(cpu, sys, opcode, &mut cycles),
-        5 => {
-            if opcode & 0x1000 == 0 {
-                load_address(cpu, opcode);
-            } else {
-                misc(cpu, sys, opcode, &mut cycles);
-            }
-        }
-        6 if opcode & 0x1000 != 0 => {
-            let condition = (opcode >> 8 & 0xF) as u8;
-            match condition {
-                0xF => sys.swi(cpu, opcode as u8),
-                0xE => cpu.raise_undefined(sys),
-                _ if cpu.condition(condition) => {
-                    taken_branch::<FOLD>(cpu, sys, condition, opcode, cycles);
-                    return;
-                }
-                _ => {}
-            }
-        }
-        6 => block_transfer(cpu, sys, opcode, &mut cycles),
-        7 => match opcode >> 12 {
-            0xF => long_branch(cpu, sys, opcode, &mut cycles),
-            0xE if opcode & 0x0800 != 0 => cpu.raise_undefined(sys),
-            0xE => {
-                let offset = branch_offset(opcode & 0x7FF) as u32;
-                cycles += cpu.write_pc(sys, cpu.r[PC].wrapping_add(offset));
-                // A backward jump may land on a literal load or a branch
-                // trampoline leading to the wait condition.
-                if FOLD && opcode & 0x400 != 0 && matches!(cpu.prefetch[0] >> 11, 9 | 28) {
-                    cpu.cycles += cycles;
-                    repeat_stable_wait(cpu, sys);
-                    return;
-                }
-            }
-            // Unreachable: the opcode is masked to 16 bits.
-            _ => {}
-        },
-        // Unreachable: the opcode is masked to 16 bits.
-        _ => {}
-    }
+    dispatch::<FOLD>(cpu, sys, opcode as u16, &mut cycles);
     cpu.cycles += cycles;
 }
 
+#[decoder(16)]
 #[inline(always)]
-fn shift_or_add_sub(cpu: &mut Cpu, opcode: u32, cycles: &mut i64, _sys: &mut System) {
-    let rd = (opcode & 7) as usize;
-    let rm = (opcode >> 3 & 7) as usize;
-    let amount = opcode >> 6 & 0x1F;
-    let value = cpu.r[rm];
-    let (result, carry) = match opcode >> 11 & 3 {
-        0 => shift_lsl(value, amount),
-        1 => shift_lsr(value, amount),
-        2 if amount == 0 => {
-            let sign = value >> 31;
-            (sign.wrapping_neg(), sign)
+fn dispatch<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, word: u16, cycles: &mut i64) {
+    let opcode = u32::from(word);
+    match word {
+        Lsl("00000 amount:u5 rm:r3 rd:r3") => {
+            let value = cpu.r[rm];
+            let (result, carry) = if amount == 0 {
+                (value, cpu.cpsr & FLAG_C >> 29)
+            } else {
+                shift_lsl(value, amount)
+            };
+            logical_flags(cpu, result, carry);
+            cpu.r[rd] = result;
         }
-        2 => shift_asr(value, amount),
-        _ => return add_sub_3bit(cpu, opcode),
-    };
-    let kind = opcode >> 11 & 3;
-    let (result, carry) = match kind {
-        0 if amount == 0 => (value, cpu.cpsr & FLAG_C >> 29),
-        // LSR #0 is a 32-bit shift: zero result, carry from bit 31.
-        1 if amount == 0 => (0, value >> 31),
-        _ => (result, carry),
-    };
-    logical_flags(cpu, result, carry);
-    cpu.r[rd] = result;
-    let _ = cycles;
+        Lsr("00001 amount:u5 rm:r3 rd:r3") => {
+            let value = cpu.r[rm];
+            let (result, carry) = if amount == 0 {
+                (0, value >> 31)
+            } else {
+                shift_lsr(value, amount)
+            };
+            logical_flags(cpu, result, carry);
+            cpu.r[rd] = result;
+        }
+        Asr("00010 amount:u5 rm:r3 rd:r3") => {
+            let value = cpu.r[rm];
+            let (result, carry) = if amount == 0 {
+                let sign = value >> 31;
+                (sign.wrapping_neg(), sign)
+            } else {
+                shift_asr(value, amount)
+            };
+            logical_flags(cpu, result, carry);
+            cpu.r[rd] = result;
+        }
+        AddSub("00011 ..... ... ...") => add_sub_3bit(cpu, opcode),
+        Immediate("001 .. ... ........") => immediate_op(cpu, word),
+        Alu("010000 .... ... ...") => alu(cpu, sys, word, cycles),
+        HighRegister("010001 .. .... ....") => high_register(cpu, sys, word, cycles),
+        Literal("01001 ... ........") => load_pc_relative(cpu, sys, opcode, cycles),
+        RegisterTransfer("0101 ... ... ... ...") => {
+            load_store_register(cpu, sys, word, cycles);
+            *cycles += region_adjust(sys, cpu);
+        }
+        ImmediateTransfer("011 .. ..... ... ...") => load_store_immediate(cpu, sys, opcode, cycles),
+        Halfword("1000 load:bool ..... ... rd:r3") => {
+            let address = immediate_address(cpu, opcode, 1);
+            if load {
+                cpu.r[rd] = sys.load16(cpu, address, cycles);
+            } else {
+                sys.store16(cpu, address, cpu.r[rd] as u16, cycles);
+            }
+            *cycles += region_adjust(sys, cpu);
+        }
+        StackRelative("1001 load:bool rd:r3 offset:u8") => {
+            let address = cpu.r[SP].wrapping_add(offset << 2);
+            if load {
+                cpu.r[rd] = sys.load32(cpu, address, cycles);
+            } else {
+                sys.store32(cpu, address, cpu.r[rd], cycles);
+            }
+            *cycles += region_adjust(sys, cpu);
+        }
+        Address("1010 stack:bool rd:r3 offset:u8") => {
+            let base = if stack { cpu.r[SP] } else { cpu.r[PC] & !3 };
+            cpu.r[rd] = base.wrapping_add(offset << 2);
+        }
+        Misc("1011 .... ........") => misc(cpu, sys, word, cycles),
+        BlockTransfer("1100 . ... ........") => block_transfer(cpu, sys, opcode, cycles),
+        Conditional("1101 .... ........") => conditional::<FOLD>(cpu, sys, word, cycles),
+        Branch("11100 offset:s11") => {
+            *cycles += cpu.write_pc(sys, cpu.r[PC].wrapping_add(offset << 1));
+            // A backward jump may land on a literal load or a branch trampoline.
+            if FOLD && (offset as i32) < 0 && matches!(cpu.prefetch[0] >> 11, 9 | 28) {
+                cpu.cycles += std::mem::take(cycles);
+                repeat_stable_wait(cpu, sys);
+            }
+        }
+        Undefined("11101 ...........") => cpu.raise_undefined(sys),
+        BlPrefix("11110 offset:s11") => cpu.r[LR] = cpu.r[PC].wrapping_add(offset << 12),
+        BlSuffix("11111 offset:u11") => {
+            let target = cpu.r[LR].wrapping_add(offset << 1);
+            cpu.r[LR] = cpu.r[PC].wrapping_sub(1);
+            *cycles += cpu.write_pc(sys, target);
+        }
+    }
+}
+
+#[decoder(16)]
+#[inline(always)]
+fn conditional<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, word: u16, cycles: &mut i64) {
+    match word {
+        Undefined("1101 1110 ........") => cpu.raise_undefined(sys),
+        Swi("1101 1111 number:b8") => sys.swi(cpu, number),
+        _ => {
+            let condition = (word >> 8 & 15) as u8;
+            if cpu.condition(condition) {
+                taken_branch::<FOLD>(cpu, sys, condition, u32::from(word), std::mem::take(cycles));
+            }
+        }
+    }
 }
 
 /// Format 2: ADD/SUB with a 3-bit register or immediate second operand.
@@ -157,22 +179,23 @@ fn add_sub_3bit(cpu: &mut Cpu, opcode: u32) {
     cpu.r[rd] = result;
 }
 
+#[decoder(16)]
 #[inline(always)]
-fn immediate_op(cpu: &mut Cpu, opcode: u32) {
-    let rd = (opcode >> 8 & 7) as usize;
-    let immediate = opcode & 0xFF;
-    match opcode >> 11 & 3 {
-        0 => {
+fn immediate_op(cpu: &mut Cpu, word: u16) {
+    match word {
+        Mov("... 00 rd:r3 immediate:u8") => {
             cpu.r[rd] = immediate;
             set_nz(cpu, immediate);
         }
-        1 => subtraction_flags(cpu, cpu.r[rd], immediate, cpu.r[rd].wrapping_sub(immediate)),
-        2 => {
+        Cmp("... 01 rd:r3 immediate:u8") => {
+            subtraction_flags(cpu, cpu.r[rd], immediate, cpu.r[rd].wrapping_sub(immediate))
+        }
+        Add("... 10 rd:r3 immediate:u8") => {
             let result = cpu.r[rd].wrapping_add(immediate);
             addition_flags(cpu, cpu.r[rd], immediate, result);
             cpu.r[rd] = result;
         }
-        _ => {
+        Sub("... 11 rd:r3 immediate:u8") => {
             let result = cpu.r[rd].wrapping_sub(immediate);
             subtraction_flags(cpu, cpu.r[rd], immediate, result);
             cpu.r[rd] = result;
@@ -180,61 +203,66 @@ fn immediate_op(cpu: &mut Cpu, opcode: u32) {
     }
 }
 
+#[decoder(16)]
 #[inline(always)]
-fn alu(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
-    let rd = (opcode & 7) as usize;
-    let rm = (opcode >> 3 & 7) as usize;
+fn alu(cpu: &mut Cpu, sys: &mut System, word: u16, cycles: &mut i64) {
+    let rd = (word & 7) as usize;
+    let rm = (word >> 3 & 7) as usize;
     let operand = cpu.r[rm];
     let value = cpu.r[rd];
-    match opcode >> 6 & 0xF {
-        0x0 => {
+    match word {
+        And("...... 0000 ... ...") => {
             cpu.r[rd] = value & operand;
             set_nz(cpu, value & operand);
         }
-        0x1 => {
+        Eor("...... 0001 ... ...") => {
             cpu.r[rd] = value ^ operand;
             set_nz(cpu, value ^ operand);
         }
-        0x2 => register_shift(cpu, value, operand, 0, rd, cycles),
-        0x3 => register_shift(cpu, value, operand, 1, rd, cycles),
-        0x4 => register_shift(cpu, value, operand, 2, rd, cycles),
-        0x5 => {
+        Lsl("...... 0010 ... ...") => register_shift(cpu, value, operand, 0, rd, cycles),
+        Lsr("...... 0011 ... ...") => register_shift(cpu, value, operand, 1, rd, cycles),
+        Asr("...... 0100 ... ...") => register_shift(cpu, value, operand, 2, rd, cycles),
+        Adc("...... 0101 ... ...") => {
             let carry_in = cpu.cpsr >> 29 & 1;
             let result = value.wrapping_add(operand).wrapping_add(carry_in);
             addition_carry_flags(cpu, value, operand, carry_in, result);
             cpu.r[rd] = result;
         }
-        0x6 => {
+        Sbc("...... 0110 ... ...") => {
             let borrow_in = 1 - (cpu.cpsr >> 29 & 1);
             let result = value.wrapping_sub(operand).wrapping_sub(borrow_in);
             subtraction_carry_flags(cpu, value, operand, borrow_in, result);
             cpu.r[rd] = result;
         }
-        0x7 => register_shift(cpu, value, operand, 3, rd, cycles),
-        0x8 => set_nz(cpu, value & operand),
-        0x9 => {
+        Ror("...... 0111 ... ...") => register_shift(cpu, value, operand, 3, rd, cycles),
+        Tst("...... 1000 ... ...") => set_nz(cpu, value & operand),
+        Neg("...... 1001 ... ...") => {
             let result = operand.wrapping_neg();
             subtraction_flags(cpu, 0, operand, result);
             cpu.r[rd] = result;
         }
-        0xA => subtraction_flags(cpu, value, operand, value.wrapping_sub(operand)),
-        0xB => addition_flags(cpu, value, operand, value.wrapping_add(operand)),
-        0xC => {
+        Cmp("...... 1010 ... ...") => {
+            subtraction_flags(cpu, value, operand, value.wrapping_sub(operand))
+        }
+        Cmn("...... 1011 ... ...") => {
+            addition_flags(cpu, value, operand, value.wrapping_add(operand))
+        }
+        Orr("...... 1100 ... ...") => {
             cpu.r[rd] = value | operand;
             set_nz(cpu, value | operand);
         }
-        0xD => {
+        Mul("...... 1101 ... ...") => {
             *cycles += sys.multiply_stall(cpu, multiply_wait(value, true));
             *cycles += region_adjust(sys, cpu);
             let result = value.wrapping_mul(operand);
             cpu.r[rd] = result;
             set_nz(cpu, result);
         }
-        0xE => {
+        Bic("...... 1110 ... ...") => {
             cpu.r[rd] = value & !operand;
             set_nz(cpu, value & !operand);
         }
-        _ => {
+        Mvn("...... 1111 ... ...") => {
             cpu.r[rd] = !operand;
             set_nz(cpu, !operand);
         }
@@ -267,28 +295,28 @@ fn register_shift(
     cpu.r[rd] = result;
 }
 
+#[decoder(16)]
 #[inline(always)]
-fn high_register(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
-    let rd = (opcode & 7 | opcode >> 4 & 8) as usize;
-    let rm = (opcode >> 3 & 0xF) as usize;
-    match opcode >> 8 & 3 {
-        0 => {
+fn high_register(cpu: &mut Cpu, sys: &mut System, word: u16, cycles: &mut i64) {
+    let rd = (word & 7 | word >> 4 & 8) as usize;
+    match word {
+        Add("...... 00 . rm:r4 ...") => {
             cpu.r[rd] = cpu.r[rd].wrapping_add(cpu.r[rm]);
             if rd == PC {
                 *cycles += cpu.write_pc(sys, cpu.r[PC]);
             }
         }
-        1 => {
+        Cmp("...... 01 . rm:r4 ...") => {
             let result = cpu.r[rd].wrapping_sub(cpu.r[rm]);
             subtraction_flags(cpu, cpu.r[rd], cpu.r[rm], result);
         }
-        2 => {
+        Mov("...... 10 . rm:r4 ...") => {
             cpu.r[rd] = cpu.r[rm];
             if rd == PC {
                 *cycles += cpu.write_pc(sys, cpu.r[PC]);
             }
         }
-        _ => *cycles += bx(cpu, sys, cpu.r[rm]),
+        Bx("...... 11 . rm:r4 ...") => *cycles += bx(cpu, sys, cpu.r[rm]),
     }
 }
 
@@ -301,35 +329,28 @@ fn load_pc_relative(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i
 }
 
 /// Format 7: register-offset transfers; bits 11-9 select the access.
+#[decoder(16)]
 #[inline(always)]
-fn load_store_register(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
-    let rd = (opcode & 7) as usize;
-    let address = cpu.r[(opcode >> 3 & 7) as usize].wrapping_add(cpu.r[(opcode >> 6 & 7) as usize]);
-    let d = cpu.r[rd];
-    let value = match opcode >> 9 & 7 {
-        0 => {
-            sys.store32(cpu, address, d, cycles);
-            None
+fn load_store_register(cpu: &mut Cpu, sys: &mut System, word: u16, cycles: &mut i64) {
+    let rd = (word & 7) as usize;
+    let address = cpu.r[(word >> 3 & 7) as usize].wrapping_add(cpu.r[(word >> 6 & 7) as usize]);
+    match word {
+        Str(".... 000 ... ... ...") => sys.store32(cpu, address, cpu.r[rd], cycles),
+        Strh(".... 001 ... ... ...") => sys.store16(cpu, address, cpu.r[rd] as u16, cycles),
+        Strb(".... 010 ... ... ...") => sys.store8(cpu, address, cpu.r[rd] as u8, cycles),
+        Ldrsb(".... 011 ... ... ...") => cpu.r[rd] = sys.load8(cpu, address, cycles) as i8 as u32,
+        Ldr(".... 100 ... ... ...") => cpu.r[rd] = sys.load32(cpu, address, cycles),
+        Ldrh(".... 101 ... ... ...") => cpu.r[rd] = sys.load16(cpu, address, cycles),
+        Ldrb(".... 110 ... ... ...") => cpu.r[rd] = sys.load8(cpu, address, cycles),
+        Ldrsh(".... 111 ... ... ...") => {
+            let value = sys.load16(cpu, address, cycles);
+            cpu.r[rd] = if address & 1 != 0 {
+                value as i8 as u32
+            } else {
+                value as i16 as u32
+            };
         }
-        1 => {
-            sys.store16(cpu, address, d as u16, cycles);
-            None
-        }
-        2 => {
-            sys.store8(cpu, address, d as u8, cycles);
-            None
-        }
-        3 => Some(sys.load8(cpu, address, cycles) as u8 as i8 as u32),
-        4 => Some(sys.load32(cpu, address, cycles)),
-        5 => Some(sys.load16(cpu, address, cycles)),
-        6 => Some(sys.load8(cpu, address, cycles)),
-        _ if address & 1 != 0 => Some(sys.load16(cpu, address, cycles) as u8 as i8 as u32),
-        _ => Some(sys.load16(cpu, address, cycles) as u16 as i16 as u32),
-    };
-    if let Some(value) = value {
-        cpu.r[rd] = value;
     }
-    *cycles += region_adjust(sys, cpu);
 }
 
 #[inline(always)]
@@ -364,85 +385,36 @@ fn transfer_word_byte(
     }
 }
 
-#[inline(always)]
-fn halfword_or_stack(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
-    if opcode & 0x1000 == 0 {
-        let rd = (opcode & 7) as usize;
-        let address = immediate_address(cpu, opcode, 1);
-        if opcode & 0x0800 != 0 {
-            cpu.r[rd] = sys.load16(cpu, address, cycles);
-        } else {
-            sys.store16(cpu, address, cpu.r[rd] as u16, cycles);
-        }
-    } else {
-        let rd = (opcode >> 8 & 7) as usize;
-        let address = cpu.r[SP].wrapping_add((opcode & 0xFF) << 2);
-        if opcode & 0x0800 != 0 {
-            cpu.r[rd] = sys.load32(cpu, address, cycles);
-        } else {
-            sys.store32(cpu, address, cpu.r[rd], cycles);
-        }
-    }
-    *cycles += region_adjust(sys, cpu);
-}
-
-fn load_address(cpu: &mut Cpu, opcode: u32) {
-    let rd = (opcode >> 8 & 7) as usize;
-    let base = if opcode & 0x0800 != 0 {
-        cpu.r[SP]
-    } else {
-        cpu.r[PC] & !3
-    };
-    cpu.r[rd] = base.wrapping_add((opcode & 0xFF) << 2);
-}
-
-fn misc(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
-    match opcode >> 6 {
-        // 7-bit immediate, scaled to a word count.
-        0x2C0 | 0x2C1 => cpu.r[SP] = cpu.r[SP].wrapping_add((opcode & 0x7F) << 2),
-        0x2C2 | 0x2C3 => cpu.r[SP] = cpu.r[SP].wrapping_sub((opcode & 0x7F) << 2),
-        0x2C8 | 0x2C9 | 0x2CA | 0x2CB | 0x2E8 | 0x2E9 | 0x2EB => {
-            extend_reverse(cpu, opcode, opcode >> 6)
-        }
-        // Bit 2 of the selector is the R flag; bits 1-0 are list bits 7-6.
-        0x2D0..=0x2D7 => push_pop(
+#[decoder(16)]
+fn misc(cpu: &mut Cpu, sys: &mut System, word: u16, cycles: &mut i64) {
+    match word {
+        AddSp("1011 0000 0 offset:u7") => cpu.r[SP] = cpu.r[SP].wrapping_add(offset << 2),
+        SubSp("1011 0000 1 offset:u7") => cpu.r[SP] = cpu.r[SP].wrapping_sub(offset << 2),
+        Push("1011 010 link:bool list:b8") => push_pop(
             cpu,
             sys,
-            (opcode & 0xFF) as u16 | if opcode & 0x0100 != 0 { 1 << LR } else { 0 },
+            u16::from(list) | (u16::from(link) << LR),
             Block::PUSH,
             cycles,
         ),
-        0x2F0..=0x2F7 => push_pop(
+        Pop("1011 110 pc:bool list:b8") => push_pop(
             cpu,
             sys,
-            (opcode & 0xFF) as u16 | if opcode & 0x0100 != 0 { 1 << PC } else { 0 },
+            u16::from(list) | (u16::from(pc) << PC),
             Block::POP,
             cycles,
         ),
+        // Preserve the guest's extension and reversal instructions, but not 0xBA80..=0xBABF.
+        Sxth("1011 0010 00 rm:r3 rd:r3") => cpu.r[rd] = cpu.r[rm] as i16 as u32,
+        Sxtb("1011 0010 01 rm:r3 rd:r3") => cpu.r[rd] = cpu.r[rm] as i8 as u32,
+        Uxth("1011 0010 10 rm:r3 rd:r3") => cpu.r[rd] = cpu.r[rm] & 0xffff,
+        Uxtb("1011 0010 11 rm:r3 rd:r3") => cpu.r[rd] = cpu.r[rm] & 0xff,
+        Rev("1011 1010 00 rm:r3 rd:r3") => cpu.r[rd] = cpu.r[rm].swap_bytes(),
+        Rev16("1011 1010 01 rm:r3 rd:r3") => cpu.r[rd] = cpu.r[rm].swap_bytes().rotate_left(16),
+        Revsh("1011 1010 11 rm:r3 rd:r3") => cpu.r[rd] = (cpu.r[rm] as i16).swap_bytes() as u32,
+        // Unassigned miscellaneous encodings have no effect, unlike DE and E8..EF.
         _ => {}
     }
-}
-
-/// Sign/zero extensions and byte reversals (0xB2xx, 0xBAxx), selected by
-/// `opcode >> 6` (0x2C8-0x2CB, 0x2E8, 0x2E9, 0x2EB).
-fn extend_reverse(cpu: &mut Cpu, opcode: u32, kind: u32) {
-    let value = cpu.r[(opcode >> 3 & 7) as usize];
-    let result = match kind {
-        0x2C8 => i32::from(value as u16 as i16) as u32,
-        0x2C9 => i32::from(value as i8) as u32,
-        0x2CA => u32::from(value as u16),
-        0x2CB => u32::from(value as u8),
-        0x2E8 => value.swap_bytes(),
-        0x2E9 => {
-            let swap_halves = |half: u32| (half & 0xFF) << 8 | half >> 8 & 0xFF;
-            swap_halves(value) | swap_halves(value >> 16) << 16
-        }
-        _ => {
-            let swapped = (value & 0xFF) << 8 | value >> 8 & 0xFF;
-            i32::from(swapped as u16 as i16) as u32
-        }
-    };
-    cpu.r[(opcode & 7) as usize] = result;
 }
 
 fn push_pop(cpu: &mut Cpu, sys: &mut System, list: u16, mode: Block, cycles: &mut i64) {
@@ -683,15 +655,58 @@ fn ram_poll(cpu: &mut Cpu, sys: &mut System, target: u32) -> Option<([u32; 8], u
     None
 }
 
-/// Long branch: the prefix (0xF000-0xF7FF) scales its 11-bit field to 4096
-/// into LR; the suffix (0xF800-0xFFFF) adds the low half of the target.
-fn long_branch(cpu: &mut Cpu, sys: &mut System, opcode: u32, cycles: &mut i64) {
-    if opcode & 0x0800 == 0 {
-        let offset = branch_offset(opcode & 0x7FF) as u32;
-        cpu.r[LR] = cpu.r[PC].wrapping_add(offset << 11);
-        return;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arm::{MODE_SYSTEM, MODE_UNDEFINED};
+
+    const CODE: u32 = 0x0300_1000;
+
+    fn instruction(sys: &mut System, op: u16) -> Cpu {
+        let mut cpu = Cpu::new();
+        sys.write16(&mut cpu, CODE, op);
+        cpu.set_execution_mode(true);
+        cpu.jump(sys, CODE);
+        cpu
     }
-    let target = cpu.r[LR].wrapping_add((opcode & 0x7FF) << 1);
-    cpu.r[LR] = cpu.r[PC].wrapping_sub(1);
-    *cycles += cpu.write_pc(sys, target);
+
+    #[test]
+    fn conditional_traps_and_branch_boundaries() {
+        let mut sys = System::new(vec![]);
+        for op in [0xde00, 0xdeff, 0xe800, 0xefff] {
+            let mut cpu = instruction(&mut sys, op);
+            step(&mut cpu, &mut sys);
+            assert_eq!(cpu.mode(), MODE_UNDEFINED, "{op:04x}");
+            assert_eq!((cpu.r[LR], cpu.r[PC], cpu.cycles), (CODE + 2, 8, 3));
+        }
+        let mut cpu = instruction(&mut sys, 0xdf08); // swi Sqrt
+        cpu.r[0] = 81;
+        step(&mut cpu, &mut sys);
+        assert_eq!(cpu.r[0], 9);
+
+        for (op, pc) in [
+            (0xe3ff, CODE + 2052),
+            (0xe400, CODE - 2042),
+            (0xe7ff, CODE + 4),
+        ] {
+            let mut cpu = instruction(&mut sys, op);
+            step(&mut cpu, &mut sys);
+            assert_eq!((cpu.mode(), cpu.r[PC], cpu.cycles), (MODE_SYSTEM, pc, 3));
+        }
+        let mut cpu = instruction(&mut sys, 0xf400); // most negative BL prefix
+        step(&mut cpu, &mut sys);
+        assert_eq!((cpu.r[LR], cpu.cycles), (CODE + 4 - 0x400000, 1));
+    }
+
+    #[test]
+    fn reserved_reverse_selector_does_not_write_or_trap() {
+        let mut sys = System::new(vec![]);
+        for (op, expected) in [(0xba41, 0x3412_80ab), (0xba81, 7), (0xbac1, 0xffff_80ab)] {
+            let mut cpu = instruction(&mut sys, op);
+            cpu.r[0] = 0x1234_ab80;
+            cpu.r[1] = 7;
+            step(&mut cpu, &mut sys);
+            assert_eq!((cpu.r[1], cpu.cycles), (expected, 1), "{op:04x}");
+        }
+    }
 }
