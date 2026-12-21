@@ -7,7 +7,7 @@
 //! a sequential fetch of the target region.
 
 use super::a32::{bx, multiply_wait};
-use super::ops::{Shift, add, logical_flags, set_nz, sub};
+use super::ops::{Shift, adc, add, logical_flags, sbc, set_nz, sub};
 use super::{Cpu, LR, PC, SP, advance_pipeline, opcode};
 use crate::gba::{Block, System};
 use retroflux_cpu::decoder;
@@ -76,9 +76,9 @@ fn dispatch<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, word: u16, cycles
         AddSub("00011 immediate:bool subtract:bool op:r3 rs:r3 rd:r3") => {
             let operand = if immediate { op as u32 } else { cpu.r[op] };
             let result = if subtract {
-                sub(cpu.r[rs], operand, 1)
+                sub(cpu.r[rs], operand)
             } else {
-                add(cpu.r[rs], operand, 0)
+                add(cpu.r[rs], operand)
             };
             cpu.r[rd] = result.set_flags(cpu);
         }
@@ -117,11 +117,11 @@ fn dispatch<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, word: u16, cycles
             cpu.r[rd] = base.wrapping_add(offset << 2);
         }
         Misc("1011 .... ........") => misc(cpu, sys, word, cycles),
-        // The 1101 half of this group was consumed before pipeline advance.
-        BlockTransfer("110. load:bool rb:r3 list:b8") => {
+        BlockTransfer("1100 load:bool rb:r3 list:b8") => {
             let mode = if load { Block::LDM } else { Block::STM };
             block_transfer(cpu, sys, rb, u16::from(list), mode, cycles);
         }
+        AlreadyIssued("1101 ............") => unreachable!("conditional prefix handled by issue"),
         Branch("11100 offset:s11") => {
             *cycles += cpu.write_pc(sys, cpu.r[PC].wrapping_add(offset << 1));
             // A backward jump may land on a literal load or a branch trampoline.
@@ -166,13 +166,13 @@ fn immediate_op(cpu: &mut Cpu, word: u16) {
             set_nz(cpu, immediate);
         }
         Cmp("... 01 rd:r3 immediate:u8") => {
-            sub(cpu.r[rd], immediate, 1).set_flags(cpu);
+            sub(cpu.r[rd], immediate).set_flags(cpu);
         }
         Add("... 10 rd:r3 immediate:u8") => {
-            cpu.r[rd] = add(cpu.r[rd], immediate, 0).set_flags(cpu);
+            cpu.r[rd] = add(cpu.r[rd], immediate).set_flags(cpu);
         }
         Sub("... 11 rd:r3 immediate:u8") => {
-            cpu.r[rd] = sub(cpu.r[rd], immediate, 1).set_flags(cpu);
+            cpu.r[rd] = sub(cpu.r[rd], immediate).set_flags(cpu);
         }
     }
 }
@@ -196,16 +196,20 @@ fn alu(cpu: &mut Cpu, sys: &mut System, word: u16, cycles: &mut i64) {
         Lsl("...... 0010 ... ...") => register_shift(cpu, value, operand, Shift::Lsl, rd, cycles),
         Lsr("...... 0011 ... ...") => register_shift(cpu, value, operand, Shift::Lsr, rd, cycles),
         Asr("...... 0100 ... ...") => register_shift(cpu, value, operand, Shift::Asr, rd, cycles),
-        Adc("...... 0101 ... ...") => cpu.r[rd] = add(value, operand, cpu.carry()).set_flags(cpu),
-        Sbc("...... 0110 ... ...") => cpu.r[rd] = sub(value, operand, cpu.carry()).set_flags(cpu),
+        Adc("...... 0101 ... ...") => {
+            cpu.r[rd] = adc(value, operand, cpu.carry() != 0).set_flags(cpu)
+        }
+        Sbc("...... 0110 ... ...") => {
+            cpu.r[rd] = sbc(value, operand, cpu.carry() != 0).set_flags(cpu)
+        }
         Ror("...... 0111 ... ...") => register_shift(cpu, value, operand, Shift::Ror, rd, cycles),
         Tst("...... 1000 ... ...") => set_nz(cpu, value & operand),
-        Neg("...... 1001 ... ...") => cpu.r[rd] = sub(0, operand, 1).set_flags(cpu),
+        Neg("...... 1001 ... ...") => cpu.r[rd] = sub(0, operand).set_flags(cpu),
         Cmp("...... 1010 ... ...") => {
-            sub(value, operand, 1).set_flags(cpu);
+            sub(value, operand).set_flags(cpu);
         }
         Cmn("...... 1011 ... ...") => {
-            add(value, operand, 0).set_flags(cpu);
+            add(value, operand).set_flags(cpu);
         }
         Orr("...... 1100 ... ...") => {
             cpu.r[rd] = value | operand;
@@ -258,7 +262,7 @@ fn high_register(cpu: &mut Cpu, sys: &mut System, word: u16, cycles: &mut i64) {
             }
         }
         Cmp("...... 01 . rm:r4 ...") => {
-            sub(cpu.r[rd], cpu.r[rm], 1).set_flags(cpu);
+            sub(cpu.r[rd], cpu.r[rm]).set_flags(cpu);
         }
         Mov("...... 10 . rm:r4 ...") => {
             cpu.r[rd] = cpu.r[rm];
@@ -736,6 +740,14 @@ mod tests {
             assert_eq!((cpu.mode(), cpu.spsr, cpu.r[LR]), (mode, saved, ENTRY + 2));
             assert_eq!((cpu.r[PC], cpu.cycles, cpu.next_event), (vector + 4, 5, 0));
         }
+    }
+
+    #[test]
+    #[should_panic(expected = "conditional prefix handled by issue")]
+    fn sequential_map_rejects_an_already_issued_branch() {
+        let mut sys = System::new(vec![]);
+        let mut cpu = instruction(&mut sys, 0xd001);
+        dispatch::<false>(&mut cpu, &mut sys, 0xd001, &mut 0);
     }
 
     #[test]

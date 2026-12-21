@@ -6,7 +6,8 @@
 //! a sequential fetch of the target region.
 
 use super::ops::{
-    AluResult, Shift, add, arm_immediate, arm_shifted_operand, logical, set_long_nz, set_nz, sub,
+    AluResult, Shift, adc, add, arm_immediate, arm_shifted_operand, logical, sbc, set_long_nz,
+    set_nz, sub,
 };
 use super::{Cpu, LR, MODE_SYSTEM, MODE_USER, PC, PSR_F, PSR_I, PSR_T, advance_pipeline, opcode};
 use crate::gba::{Block, System};
@@ -203,7 +204,7 @@ fn repeat_countdown(cpu: &mut Cpu, sys: &System) {
         #[cfg(feature = "profile")]
         crate::profile::add(crate::profile::Counter::ArmCountdown, count as u64);
         let result = cpu.r[rd] - count as u32 * step;
-        sub(result + step, step, 1).set_flags(cpu);
+        sub(result + step, step).set_flags(cpu);
         cpu.r[rd] = result;
         cpu.cycles += count * period;
     }
@@ -347,7 +348,7 @@ fn arithmetic<const FLAGS: bool>(
         n = n.wrapping_add(4);
     }
     let kind = (opcode >> 21 & 0xF) as u8;
-    let result = alu(kind, n, operand, carry_in, shifter_carry, cpu.cpsr);
+    let result = alu(kind, n, operand, carry_in != 0, shifter_carry, cpu.cpsr);
     // Publish before restoring the exception bank and re-testing IRQs.
     if rd == PC {
         publish(cpu, sys, pending);
@@ -374,21 +375,21 @@ fn arithmetic<const FLAGS: bool>(
 
 #[decoder(8)]
 #[inline(always)]
-fn alu(kind: u8, n: u32, operand: u32, carry: u32, shifter_carry: u32, cpsr: u32) -> AluResult {
+fn alu(kind: u8, n: u32, operand: u32, carry: bool, shifter_carry: u32, cpsr: u32) -> AluResult {
     let logic = |value| logical(value, shifter_carry, cpsr);
     match kind {
         And(".... 0000") => logic(n & operand),
         Eor(".... 0001") => logic(n ^ operand),
-        Sub(".... 0010") => sub(n, operand, 1),
-        Rsb(".... 0011") => sub(operand, n, 1),
-        Add(".... 0100") => add(n, operand, 0),
-        Adc(".... 0101") => add(n, operand, carry),
-        Sbc(".... 0110") => sub(n, operand, carry),
-        Rsc(".... 0111") => sub(operand, n, carry),
+        Sub(".... 0010") => sub(n, operand),
+        Rsb(".... 0011") => sub(operand, n),
+        Add(".... 0100") => add(n, operand),
+        Adc(".... 0101") => adc(n, operand, carry),
+        Sbc(".... 0110") => sbc(n, operand, carry),
+        Rsc(".... 0111") => sbc(operand, n, carry),
         Tst(".... 1000") => logic(n & operand),
         Teq(".... 1001") => logic(n ^ operand),
-        Cmp(".... 1010") => sub(n, operand, 1),
-        Cmn(".... 1011") => add(n, operand, 0),
+        Cmp(".... 1010") => sub(n, operand),
+        Cmn(".... 1011") => add(n, operand),
         Orr(".... 1100") => logic(n | operand),
         Mov(".... 1101") => logic(operand),
         Bic(".... 1110") => logic(n & !operand),

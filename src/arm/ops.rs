@@ -45,8 +45,13 @@ impl AluResult {
 }
 
 #[inline(always)]
-pub(super) fn add(lhs: u32, rhs: u32, carry_in: u32) -> AluResult {
-    let sum = lhs.add_flags(rhs, carry_in != 0, 0);
+pub(super) fn add(lhs: u32, rhs: u32) -> AluResult {
+    adc(lhs, rhs, false)
+}
+
+#[inline(always)]
+pub(super) fn adc(lhs: u32, rhs: u32, carry_in: bool) -> AluResult {
+    let sum = lhs.add_flags(rhs, carry_in, 0);
     AluResult {
         value: sum.value,
         cv: (u32::from(sum.carry) << 29) | (u32::from(sum.overflow) << 28),
@@ -55,13 +60,22 @@ pub(super) fn add(lhs: u32, rhs: u32, carry_in: u32) -> AluResult {
 
 /// SBC consumes a carry bit (one means no borrow), not a borrow bit.
 #[inline(always)]
-fn sbc<W: Word<Bits = u32> + Clone>(lhs: W, rhs: W, carry_in: W) -> Difference<W, W::Flag> {
-    lhs.sub_flags(rhs, carry_in.is_zero(), 0)
+fn sbc_flags<W: Word<Bits = u32> + Clone>(
+    lhs: W,
+    rhs: W,
+    carry_in: W::Flag,
+) -> Difference<W, W::Flag> {
+    lhs.sub_flags(rhs, !carry_in, 0)
 }
 
 #[inline(always)]
-pub(super) fn sub(lhs: u32, rhs: u32, carry_in: u32) -> AluResult {
-    let diff = sbc(lhs, rhs, carry_in);
+pub(super) fn sub(lhs: u32, rhs: u32) -> AluResult {
+    sbc(lhs, rhs, true)
+}
+
+#[inline(always)]
+pub(super) fn sbc(lhs: u32, rhs: u32, carry_in: bool) -> AluResult {
+    let diff = sbc_flags(lhs, rhs, carry_in);
     AluResult {
         value: diff.value,
         cv: (u32::from(!diff.borrow) << 29) | (u32::from(diff.overflow) << 28),
@@ -71,7 +85,7 @@ pub(super) fn sub(lhs: u32, rhs: u32, carry_in: u32) -> AluResult {
 /// Apply the final comparison of a folded BIOS copy loop.
 #[inline(always)]
 pub fn subtraction_flags(cpu: &mut Cpu, lhs: u32, rhs: u32) {
-    sub(lhs, rhs, 1).set_flags(cpu);
+    sub(lhs, rhs).set_flags(cpu);
 }
 
 #[inline(always)]
@@ -213,23 +227,23 @@ mod tests {
     #[test]
     fn addition_flags_follow_signed_overflow_not_carry() {
         let mut cpu = cpu_with(0);
-        assert_eq!(add(0x7FFF_FFFF, 1, 0).set_flags(&mut cpu), 0x8000_0000);
+        assert_eq!(add(0x7FFF_FFFF, 1).set_flags(&mut cpu), 0x8000_0000);
         assert_eq!(cpu.cpsr, FLAG_N | FLAG_V);
-        assert_eq!(add(0xFFFF_FFFF, 1, 0).set_flags(&mut cpu), 0);
+        assert_eq!(add(0xFFFF_FFFF, 1).set_flags(&mut cpu), 0);
         assert_eq!(cpu.cpsr, FLAG_Z | FLAG_C);
         // -2^31 + -2^31 wraps to zero: carry and overflow.
-        assert_eq!(add(0x8000_0000, 0x8000_0000, 0).set_flags(&mut cpu), 0);
+        assert_eq!(add(0x8000_0000, 0x8000_0000).set_flags(&mut cpu), 0);
         assert_eq!(cpu.cpsr, FLAG_Z | FLAG_C | FLAG_V);
     }
 
     #[test]
     fn subtraction_borrow_is_unsigned() {
         let mut cpu = cpu_with(0);
-        assert_eq!(sub(0, 1, 1).set_flags(&mut cpu), 0xFFFF_FFFF);
+        assert_eq!(sub(0, 1).set_flags(&mut cpu), 0xFFFF_FFFF);
         assert_eq!(cpu.cpsr, FLAG_N);
-        assert_eq!(sub(5, 5, 1).set_flags(&mut cpu), 0);
+        assert_eq!(sub(5, 5).set_flags(&mut cpu), 0);
         assert_eq!(cpu.cpsr, FLAG_Z | FLAG_C);
-        assert_eq!(sub(5, 5, 0).set_flags(&mut cpu), 0xFFFF_FFFF);
+        assert_eq!(sbc(5, 5, false).set_flags(&mut cpu), 0xFFFF_FFFF);
         assert_eq!(cpu.cpsr, FLAG_N);
     }
 
@@ -245,9 +259,8 @@ mod tests {
         sys.write32(&mut cpu, CODE, 0xe0d0_0007); // ARM SBCS r0,r0,r7
         sys.write16(&mut cpu, CODE + 4, 0x41b8); // Thumb SBC r0,r7
 
-        // Mask the live CPSR; the production calculation owns carry polarity.
-        let carry = Expr::Input(2) & Expr::Constant(FLAG_C);
-        let diff = sbc(Expr::Input(0), Expr::Input(1), carry);
+        let carry = Expr::Input(2).wrapping_bit(29);
+        let diff = sbc_flags(Expr::Input(0), Expr::Input(1), carry);
         let values = [0u32, 1, 0x7fff_ffff, 0x8000_0000, 0xffff_fffe, u32::MAX];
         for (lhs, rhs, c) in operand_cases(values, [0u32, 1]) {
             let borrow = i64::from(1 - c);
