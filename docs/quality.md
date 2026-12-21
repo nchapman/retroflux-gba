@@ -101,7 +101,9 @@ paired change (negative is faster), percentiles and slowest 60-step window.
 Use `--json` for machine-readable comparisons.
 
 `cargo run --locked --release --example bench` runs the ARM mode 3 pixel
-stream and Thumb keypad loop, each with 30 warmup and 600 measured steps.
+stream, Thumb keypad loop and ARM IWRAM loop, each with 30 warmup and 600
+measured steps. The IWRAM loop mixes immediate and register shifts, carry-based
+conditional instructions and word loads and stores outside the copied code.
 Timing includes SDK step callbacks, not input loading or hashing. A fresh
 verification pass hashes video, stereo samples, AV, final state and battery
 bytes. The driver rejects changes in case order, frame counts or digests.

@@ -15,7 +15,7 @@ const LIMITS: Limits = Limits {
 };
 
 fn cartridge(code: &[u32]) -> Vec<u8> {
-    let mut rom = vec![0; 0x100];
+    let mut rom = vec![0; 0x100.max(0xc0 + size_of_val(code))];
     rom[..4].copy_from_slice(&0xea00_002eu32.to_le_bytes()); // B $080000c0
     for (word, dest) in code.iter().zip(rom[0xc0..].as_chunks_mut::<4>().0) {
         dest.copy_from_slice(&word.to_le_bytes());
@@ -23,7 +23,7 @@ fn cartridge(code: &[u32]) -> Vec<u8> {
     rom
 }
 
-fn probes() -> [(&'static str, Vec<u8>); 2] {
+fn probes() -> [(&'static str, Vec<u8>); 3] {
     // ARM mode 3: stream changing halfwords through the first row of VRAM.
     let pixels = cartridge(&[
         0xe3a0_0301u32, // MOV r0, #$04000000
@@ -48,7 +48,31 @@ fn probes() -> [(&'static str, Vec<u8>); 2] {
         0x800a_8802, // LDRH r2, [r0]; STRH r2, [r1]
         0x0000_e7fc, // B back to LDRH
     ]);
-    [("arm-mode3", pixels), ("thumb-keypad", keypad)]
+    // Copy the ten-word ARM loop to IWRAM. Mix a counter into a word beyond
+    // the code, taking complementary paths on the rotated add's carry.
+    let iwram = cartridge(&[
+        0xe3a0_0403, // MOV r0, #$03000000
+        0xe28f_100c, // ADD r1, pc, #12 (loop)
+        0xe891_0ffc, // LDMIA r1, {r2-r11}
+        0xe880_0ffc, // STMIA r0, {r2-r11}
+        0xe3a0_1000, // MOV r1, #0
+        0xe12f_ff10, // BX r0
+        0xe590_2040, // LDR r2, [r0, #64]
+        0xe281_1001, // ADD r1, r1, #1
+        0xe022_2281, // EOR r2, r2, r1, LSL #5
+        0xe092_23e1, // ADDS r2, r2, r1, ROR #7
+        0x2022_2001, // EORCS r2, r2, r1
+        0x3282_2001, // ADDCC r2, r2, #1
+        0xe201_301f, // AND r3, r1, #31
+        0xe022_2311, // EOR r2, r2, r1, LSL r3
+        0xe580_2040, // STR r2, [r0, #64]
+        0xeaff_fff5, // B back to LDR
+    ]);
+    [
+        ("arm-mode3", pixels),
+        ("thumb-keypad", keypad),
+        ("arm-iwram", iwram),
+    ]
 }
 
 fn selection(input: impl Read) -> Result<Vec<Route>, CoreError> {
@@ -102,6 +126,26 @@ mod tests {
             assert_eq!(host.run_frames(2).unwrap(), retroflux_sdk::Step::Continue);
             assert_eq!(host.video.presentations(), 2);
             assert!(!host.audio.samples().is_empty());
+        }
+    }
+
+    #[test]
+    fn arm_iwram_loop_keeps_mixing_across_frames() {
+        use native_retroflux_gba::{arm::PC, gba::Gba};
+
+        let [_, _, (name, rom)] = probes();
+        assert_eq!(name, "arm-iwram");
+        let mut gba = Gba::new(rom);
+        let mut count = 0;
+        let mut word = [0; 4];
+        for _ in 0..3 {
+            gba.run_frame();
+            assert!(!gba.cpu.thumb());
+            assert!((0x0300_0000..0x0300_0040).contains(&gba.cpu.r[PC]));
+            assert!(gba.cpu.r[1] > count);
+            assert_ne!(gba.sys.mem.iwram[64..68], word);
+            count = gba.cpu.r[1];
+            word.copy_from_slice(&gba.sys.mem.iwram[64..68]);
         }
     }
 
