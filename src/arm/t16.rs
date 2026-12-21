@@ -689,7 +689,10 @@ mod tests {
                 2,
             ), // ROR
             (0x4088, 3, 256, 3, FLAG_V, 2),               // LSL, low byte zero
-            (0x4348, 0x10000, 0x10000, 0, FLAG_Z | FLAG_V, 4), // MUL
+            // Thumb MUL times the old destination (mGBA 26b7884, isa-thumb.c).
+            (0x4348, 1, 0x100, 0x100, FLAG_V, 2),
+            (0x4348, 0x100, 1, 0x100, FLAG_V, 3),
+            (0x4348, 0x10000, 0x10000, 0, FLAG_Z | FLAG_V, 4),
         ] {
             let mut cpu = instruction(&mut sys, op);
             cpu.cpsr = (cpu.cpsr & !FLAG_C) | FLAG_V;
