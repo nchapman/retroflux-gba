@@ -167,3 +167,21 @@ fn divider_tracks_partial_boot_interval_and_instruction_overrun() {
         assert_eq!(i64::from(ticks), machine.sys.sys_time(&machine.cpu));
     }
 }
+
+#[test]
+fn video_dma_crossing_gpio_reads_the_same_halfwords_as_the_cpu() {
+    let mut g = Gba::new(cartridge());
+    g.sys.write16(&mut g.cpu, DATA + 4, 1);
+    g.sys.write16(&mut g.cpu, DATA + 2, 7);
+    pins(&mut g, 5);
+    // Put all three registers inside the sequential DMA3 burst.
+    let source = DATA - 4;
+    let expected: Vec<_> = (0..8)
+        .flat_map(|i| g.sys.read16(&g.cpu, source + i * 2).to_le_bytes())
+        .collect();
+    g.sys.write32(&mut g.cpu, 0x0400_00d4, source);
+    g.sys.write32(&mut g.cpu, 0x0400_00d8, 0x0600_0000);
+    g.sys.write32(&mut g.cpu, 0x0400_00dc, 0x8000_0008);
+    g.run_frame();
+    assert_eq!(&g.sys.mem.vram[..16], expected);
+}

@@ -36,3 +36,5 @@ wait_blank:
 .ltorg
 .align 2
     .asciz "SRAM_V112"
+.align 2
+    .asciz "SIIRTC_V001"

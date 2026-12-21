@@ -35,10 +35,11 @@ mise run conformance
 python3 -B tools/conformance.py --core /absolute/path/to/retroflux_gba_libretro.dylib
 ```
 
-Unlike the native fixture tests in `mise run check`, this separate task executes
-the compiled library. The default builds a locked release export for this host. The probe generates
+Unlike the debug parity tests in `mise run check`, this task defaults to a
+locked release export for this host. The probe generates
 an original `.gba` test cartridge in a temporary directory using Clang with ARMv4T support. It requires
-software video, stereo samples, save RAM, state continuation, reset and reload.
+software video, stereo samples, save RAM, RTC storage, state continuation,
+reset and reload. Use the matching source revision for older releases.
 It uses neutral input and no user data. It checks callback delivery, not
 sound quality, reference accuracy or all hardware modes. On success review
 `target/info/retroflux_gba_libretro.info` against the

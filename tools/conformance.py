@@ -40,7 +40,7 @@ def main():
         subprocess.run([sys.executable, 'tools/mkrom.py', 'tests/probes/conformance.s', rom],
                        stdout=sys.stderr, check=True)
         subprocess.run([*lab, 'conformance', '--core', core, '--content', rom,
-                        '--require-state', '--require-save'], check=True, timeout=120)
+                        '--require-state', '--require-save', '--require-rtc'], check=True, timeout=120)
     out = Path('target/info')
     out.mkdir(parents=True, exist_ok=True)
     subprocess.run([*lab, 'core-info', '--core', core, '--metadata', 'libretro/core-info.toml',

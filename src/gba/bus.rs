@@ -961,7 +961,12 @@ impl System {
             2 => (&self.mem.ewram, source & (EWRAM_SIZE - 1)),
             3 => (&self.mem.iwram, source & (IWRAM_SIZE - 1)),
             8..=12 if (source + bytes - 1) >> 24 == source >> 24 => {
-                (&self.mem.rom, source & (CART_MIRROR_SIZE - 1))
+                let offset = source & (CART_MIRROR_SIZE - 1);
+                // Halfword loads can see GPIO instead of the underlying ROM.
+                if offset < 0xca && offset + bytes > 0xc4 && self.mem.rtc.is_some() {
+                    return None;
+                }
+                (&self.mem.rom, offset)
             }
             _ => return None,
         };
