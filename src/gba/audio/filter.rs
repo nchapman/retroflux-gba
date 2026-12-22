@@ -9,10 +9,11 @@
 //! Its public API cannot snapshot pending impulses or the high-pass integrator.
 //! Here one output sample is exactly 512 clocks, and a commit always advances
 //! two samples, so the fractional origin stays at half an input clock.
-use super::{BLOCK_SAMPLES, CAPACITY};
+use super::MAX_READY;
+use retroflux_dsp::floor_pcm;
 
 const TAIL: usize = 18;
-const SLOTS: usize = (CAPACITY + BLOCK_SAMPLES) as usize + TAIL;
+const SLOTS: usize = MAX_READY as usize + TAIL;
 
 pub(super) struct Filter {
     integrator: i32,
@@ -31,7 +32,7 @@ impl Default for Filter {
 }
 
 crate::state::record!(Filter { integrator, ready, impulses }
-    check |f| f.ready <= (CAPACITY + BLOCK_SAMPLES) as usize);
+    check |f| f.ready <= MAX_READY as usize);
 
 impl Filter {
     pub(super) fn available(&self) -> u32 {
@@ -59,9 +60,12 @@ impl Filter {
 
     pub(super) fn drain(&mut self, samples: &mut [[i16; 2]], channel: usize) {
         for (pair, &delta) in samples.iter_mut().zip(&self.impulses) {
-            let pcm = (self.integrator >> 15).clamp(i16::MIN.into(), i16::MAX.into());
-            pair[channel] = pcm as i16;
-            self.integrator = self.integrator.wrapping_add(delta).wrapping_sub(pcm << 6);
+            let pcm = floor_pcm::<15>(self.integrator);
+            pair[channel] = pcm;
+            self.integrator = self
+                .integrator
+                .wrapping_add(delta)
+                .wrapping_sub(i32::from(pcm) << 6);
         }
         let end = self.ready + TAIL;
         self.ready -= samples.len();
@@ -71,9 +75,31 @@ impl Filter {
 }
 
 #[test]
+fn partial_drains_use_clipped_feedback_and_preserve_the_other_channel() {
+    let mut filter = Filter {
+        integrator: -1,
+        ..Filter::default()
+    };
+    filter.impulses[0] = i32::MAX - 63;
+    filter.commit_pair();
+    let mut samples = [[42, 0]; 2];
+    filter.drain(&mut samples[..1], 1);
+    assert_eq!(filter.integrator, i32::MAX);
+    filter.drain(&mut samples[1..], 1);
+    assert_eq!(samples, [[42, -1], [42, i16::MAX]]);
+    assert_eq!(filter.integrator, i32::MAX - (32767 << 6));
+
+    filter.integrator = i32::MIN;
+    filter.commit_pair();
+    filter.drain(&mut samples[..1], 1);
+    assert_eq!(samples[0], [42, i16::MIN]);
+    assert_eq!(filter.integrator, i32::MIN + (32768 << 6));
+}
+
+#[test]
 fn all_dac_phases_and_partial_drains_match_blip_buf() {
     let mut filter = Filter::default();
-    let mut reference = blip_buf::BlipBuf::new(CAPACITY + BLOCK_SAMPLES);
+    let mut reference = blip_buf::BlipBuf::new(MAX_READY);
     reference
         .set_rates(super::CPU_HZ as f64, f64::from(super::SAMPLE_RATE))
         .unwrap();

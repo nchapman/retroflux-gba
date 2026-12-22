@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 
 use retroflux_sdk::{
     AvInfo, Button, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry,
-    InputDescriptor, Step, StereoSample,
+    InputDescriptor, Step,
 };
 
 use gba::{
@@ -92,6 +92,7 @@ const INPUT_DESCRIPTORS: &[InputDescriptor] = &[
 pub struct Core {
     machine: gba::Gba,
     drain: Drain,
+    audio_pairs: Box<[[i16; 2]; gba::audio::MAX_READY as usize]>,
     content_id: [u8; 32],
 }
 
@@ -189,6 +190,7 @@ impl Emulator for Core {
             content_id: Sha256::digest(&rom).into(),
             machine: gba::Gba::new(rom),
             drain: Drain::new(),
+            audio_pairs: Box::new([[0; 2]; gba::audio::MAX_READY as usize]),
         })
     }
 
@@ -244,17 +246,14 @@ impl Emulator for Core {
             gba::WIDTH,
         )?;
         let released = self.drain.release(self.machine.sys.audio.available());
-        let mut pairs = self.machine.sys.audio.take(released)?;
+        let pairs = &mut self.audio_pairs[..released];
+        self.machine.sys.audio.take_into(pairs)?;
         let settings = self.machine.sys.settings;
         if settings.low_pass {
-            self.drain.filter(&mut pairs, settings.range);
+            self.drain.filter(pairs, settings.range);
         }
-        let samples: Vec<_> = pairs
-            .into_iter()
-            .map(|[left, right]| StereoSample { left, right })
-            .collect();
-        if !samples.is_empty() {
-            frame.write_audio(&samples)?;
+        if !pairs.is_empty() {
+            frame.write_audio_pairs(pairs)?;
         }
         Ok(Step::Continue)
     }
