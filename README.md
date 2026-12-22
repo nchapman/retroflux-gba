@@ -1,6 +1,6 @@
 # retroflux-gba
 
-[Source v0.2.0](https://github.com/nchapman/retroflux-gba/tree/v0.2.0) · [Binaries v0.1.0](https://github.com/nchapman/retroflux-gba/releases/tag/v0.1.0) · [Core installation](RELEASE.md)
+[Download v0.2.0](https://github.com/nchapman/retroflux-gba/releases/tag/v0.2.0) · [Core installation](RELEASE.md)
 
 A Rust Game Boy Advance emulator tested against a pinned mGBA build on
 50 frozen gameplay routes (148,680 frames). See the [architecture plan](PLAN.md)
