@@ -449,7 +449,7 @@ dependencies = [
 [[package]]
 name = "retroflux-dsp"
 version = "0.2.0"
-source = "git+https://github.com/nchapman/retroflux.git?rev=5f9709a5c42fd46c57b67782867b6c9a080a287b#5f9709a5c42fd46c57b67782867b6c9a080a287b"
+source = "git+https://github.com/nchapman/retroflux.git?rev=3e3d8a952867edc0eb2685a3f90425de3ff93a9b#3e3d8a952867edc0eb2685a3f90425de3ff93a9b"
 
 [[package]]
 name = "retroflux-gba"

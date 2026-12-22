@@ -10,7 +10,7 @@ codegen-units = 1
 
 [workspace.dependencies]
 # Keep the playback-independent DSP experiment isolated from SDK and Lab updates.
-retroflux-dsp = { git = "https://github.com/nchapman/retroflux.git", rev = "5f9709a5c42fd46c57b67782867b6c9a080a287b" }
+retroflux-dsp = { git = "https://github.com/nchapman/retroflux.git", rev = "3e3d8a952867edc0eb2685a3f90425de3ff93a9b" }
 retroflux-cpu = { git = "https://github.com/nchapman/retroflux.git", rev = "5f0edbb64e400f819bf04ff0456f3364cce81fd8" }
 retroflux-state = { git = "https://github.com/nchapman/retroflux.git", rev = "5f0edbb64e400f819bf04ff0456f3364cce81fd8" }
 retroflux-libretro-export = { git = "https://github.com/nchapman/retroflux.git", rev = "5f0edbb64e400f819bf04ff0456f3364cce81fd8" }

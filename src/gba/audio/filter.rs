@@ -12,6 +12,9 @@
 use super::MAX_READY;
 use retroflux_dsp::floor_pcm;
 
+#[cfg(test)]
+mod drain_work;
+
 const TAIL: usize = 18;
 const SLOTS: usize = MAX_READY as usize + TAIL;
 

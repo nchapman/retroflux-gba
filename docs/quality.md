@@ -84,6 +84,51 @@ rows mean unobserved, not unused. These candidate-only observations prove
 neither device effects nor reference parity. They do not affect the Rust
 line coverage gate. The `registers` feature is off in ordinary builds.
 
+## Low-pass comparison
+
+Replacing the local Q16 step with `retroflux-dsp` at
+`3e3d8a9` matched five frozen inputs with filtering on and off, but
+`mise run bench:compare -- af8820e --pairs 16` showed +2.52% on `arm-iwram`
+after +1.94% in eight pairs. A separate 12-pair run gave +2.39% vs +0.32%
+for baseline against itself and −0.42% for changing only the dependency.
+The benchmark leaves filtering **off**. This is consistent with a code
+layout effect, not a measurement of filter arithmetic. Moving history to
+locals or preventing inlining didn't remove the slowdown on this M4 Max
+with Rust 1.99.0. We accept this synthetic benchmark cost for shared,
+tested arithmetic. The filtered replay comparison showed no measurable
+change (−0.09%, MAD 1.63 percentage points over 12 pairs).
+
+## Measuring Blip drain work
+
+```sh
+mise exec -- cargo test --locked --release --lib measure_stereo_drain_work -- --ignored --nocapture
+```
+
+The [probe](../src/gba/audio/filter/drain_work.rs) runs 600 no-cartridge
+frames with the real `Drain::release` and `Audio::take`. For `r` ready
+samples **before** releasing `n`, each `Filter::drain` copies `r - n + 18`
+`i32`s (including any unpublished pair and the impulse tail), then zeros
+`n` slots. It does **not** shift the full 1,118-slot allocation. The regular
+unit test seeds distinct values to check the retained, cleared and untouched
+regions, including empty and one-sample drains.
+
+| Steps | Copied per channel (range; total) | Zeroed per channel (range; total) |
+| --- | ---: | ---: |
+| 1–60 | 18–67; 2,412 | 80–552; 32,448 |
+| 61–600 | 18–21; 10,635 | 548–552; 296,257 |
+
+On an Apple M4 Max (Rust 1.99.0, `af8820e` plus the probe), median stereo
+cost per step was **3.91 ns** for the copy alone, **45.24 ns** for copy plus
+clear and **1,703 ns** for the full drain. Each of nine trials replayed the
+schedule 100 times on warm, silent buffers. These are separate timings,
+not additive costs or an end-to-end speedup. Frame execution, impulse
+production and allocation are outside the timed loops.
+
+Keep the contiguous layout. The isolated copy costs about 0.23% of the
+full drain here. A ring would still need clean slots for accumulating taps
+and would complicate contiguous tap writes and snapshot order. This result
+does not cover hosts repeatedly draining tiny slices of a full backlog.
+
 ## Comparing throughput
 
 From the root of a trusted Git checkout with a committed lockfile:

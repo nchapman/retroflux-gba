@@ -119,13 +119,12 @@ impl Drain {
     /// One pole per channel, after resampling. Quantize the feedback on
     /// every sample, including rounding negative results toward minus infinity.
     fn filter(&mut self, samples: &mut [[i16; 2]], strength: u8) {
-        const ONE: i32 = 1 << 16;
-        let feedback = i32::from(strength) * ONE / 100;
+        let feedback = ((u32::from(strength) << 16) / 100) as u16;
         for pair in samples {
             for (sample, last) in pair.iter_mut().zip(&mut self.filtered) {
-                let input = i32::from(*sample);
-                *last = (input * (ONE - feedback) + *last * feedback) >> 16;
-                *sample = *last as i16;
+                // The snapshot stores i32 but validates a signed PCM value.
+                *sample = retroflux_dsp::low_pass_q16(*last as i16, *sample, feedback);
+                *last = i32::from(*sample);
             }
         }
     }
