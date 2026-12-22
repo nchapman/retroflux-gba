@@ -22,6 +22,8 @@ const BLOCK_CLOCK: u32 = 0x800;
 const BLOCK_SAMPLES: u32 = 4;
 /// Samples the mixer holds for a frontend that stops draining.
 const CAPACITY: u32 = 2 * NOMINAL_SAMPLES;
+/// Include the last block that can straddle the queue limit.
+pub(crate) const MAX_READY: u32 = CAPACITY + BLOCK_SAMPLES;
 
 /// Samples one frame holds at the output rate, as the reference frontend
 /// rounds it when it sizes its buffer.
@@ -52,7 +54,7 @@ crate::state::record!(Audio {
     let pending = if a.clock >= BLOCK_CLOCK / 2 { BLOCK_SAMPLES / 2 } else { 0 };
     let ready = a.channels[0].available();
     a.clock < BLOCK_CLOCK && a.clock.is_multiple_of(64) && a.sequencer_step.is_none_or(|s| s < 8)
-        && (pending..=CAPACITY + BLOCK_SAMPLES).contains(&ready)
+        && (pending..=MAX_READY).contains(&ready)
         && ready == a.channels[1].available()
         && a.previous.iter().chain(a.slots.iter().flatten()).all(|s| s.unsigned_abs() <= 1023 * 48)
 });
@@ -250,21 +252,58 @@ impl Audio {
     /// # Errors
     /// Returns a filtering error if a channel overran or lost synchronization.
     pub fn take(&mut self, count: usize) -> Result<Vec<[i16; 2]>, &'static str> {
+        let mut samples = vec![[0; 2]; count.min(self.available() as usize)];
+        self.take_into(&mut samples)?;
+        Ok(samples)
+    }
+
+    pub(crate) fn take_into(&mut self, samples: &mut [[i16; 2]]) -> Result<(), &'static str> {
         if self.channels[0].available() != self.channels[1].available() {
             return Err("unbalanced stereo output");
         }
-        let count = count.min(self.available() as usize);
-        let mut samples = vec![[0; 2]; count];
+        assert!(samples.len() <= self.available() as usize);
         for (index, channel) in self.channels.iter_mut().enumerate() {
-            channel.drain(&mut samples, index);
+            channel.drain(samples, index);
         }
-        Ok(samples)
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unbalanced_drain_rejects_before_touching_output() {
+        let mut audio = Audio::default();
+        audio.channels[0].commit_pair();
+        let mut pairs = [[12, 34]];
+        assert_eq!(audio.take_into(&mut pairs), Err("unbalanced stereo output"));
+        assert_eq!(pairs, [[12, 34]]);
+        assert_eq!(audio.channels[0].available(), 2);
+    }
+
+    #[test]
+    #[should_panic(expected = "samples.len() <= self.available()")]
+    fn drain_cannot_read_unreleased_samples() {
+        Audio::default().take_into(&mut [[0; 2]]).unwrap();
+    }
+
+    #[test]
+    fn reusable_drain_replaces_only_the_released_pairs() {
+        let mut audio = Audio::default();
+        for _ in 0..32 {
+            audio.push([960, -960], 512);
+        }
+        let mut pairs = [[-1; 2]; 32];
+        audio.take_into(&mut pairs[..21]).unwrap();
+        assert!(pairs[..21].iter().any(|&[l, r]| l > 0 && r < 0));
+        assert_eq!(pairs[21..], [[-1; 2]; 11]);
+        audio.take_into(&mut []).unwrap();
+        assert_eq!(audio.available(), 11);
+        audio.take_into(&mut pairs[..11]).unwrap();
+        assert_eq!(audio.available(), 0);
+    }
 
     #[test]
     fn startup_cannot_restore_an_already_full_filter_queue() {

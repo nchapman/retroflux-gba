@@ -287,6 +287,30 @@ fn skipped_frames_hold_the_picture_but_not_audio_or_emulation() {
 }
 
 #[test]
+fn low_pass_truncates_the_selected_weight_and_keeps_independent_stereo_history() {
+    let rom = build_probe("direct");
+    let content = Content::Bytes(&rom);
+    let mut dry = TestHost::<Core>::load(content).unwrap();
+    dry.run_frames(3).unwrap();
+    for (percent, keep) in [("5", 3276_i64), ("60", 39321), ("95", 62259)] {
+        let options = [
+            ("mgba_audio_low_pass_filter", "enabled"),
+            ("mgba_audio_low_pass_range", percent),
+        ];
+        let mut wet = TestHost::<Core>::load_with_options(content, &options).unwrap();
+        wet.run_frames(3).unwrap();
+        assert_eq!(dry.audio.samples().len(), wet.audio.samples().len());
+        let mut history = [0_i64; 2];
+        for (input, output) in dry.audio.samples().iter().zip(wet.audio.samples()) {
+            for (last, sample) in history.iter_mut().zip([input.left, input.right]) {
+                *last = (*last * keep + i64::from(sample) * (65536 - keep)).div_euclid(65536);
+            }
+            assert_eq!(history, [i64::from(output.left), i64::from(output.right)]);
+        }
+    }
+}
+
+#[test]
 fn filtered_audio_and_skipped_video_resume_in_a_fresh_session() {
     let rom = build_probe("direct");
     let options = [

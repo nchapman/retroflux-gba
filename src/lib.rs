@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 
 use retroflux_sdk::{
     AvInfo, Button, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry,
-    InputDescriptor, Step, StereoSample,
+    InputDescriptor, Step,
 };
 
 use gba::{
@@ -92,6 +92,7 @@ const INPUT_DESCRIPTORS: &[InputDescriptor] = &[
 pub struct Core {
     machine: gba::Gba,
     drain: Drain,
+    audio_pairs: Box<[[i16; 2]; gba::audio::MAX_READY as usize]>,
     content_id: [u8; 32],
 }
 
@@ -118,13 +119,12 @@ impl Drain {
     /// One pole per channel, after resampling. Quantize the feedback on
     /// every sample, including rounding negative results toward minus infinity.
     fn filter(&mut self, samples: &mut [[i16; 2]], strength: u8) {
-        const ONE: i32 = 1 << 16;
-        let feedback = i32::from(strength) * ONE / 100;
+        let feedback = ((u32::from(strength) << 16) / 100) as u16;
         for pair in samples {
             for (sample, last) in pair.iter_mut().zip(&mut self.filtered) {
-                let input = i32::from(*sample);
-                *last = (input * (ONE - feedback) + *last * feedback) >> 16;
-                *sample = *last as i16;
+                // The snapshot stores i32 but validates a signed PCM value.
+                *sample = retroflux_dsp::low_pass_q16(*last as i16, *sample, feedback);
+                *last = i32::from(*sample);
             }
         }
     }
@@ -189,6 +189,7 @@ impl Emulator for Core {
             content_id: Sha256::digest(&rom).into(),
             machine: gba::Gba::new(rom),
             drain: Drain::new(),
+            audio_pairs: Box::new([[0; 2]; gba::audio::MAX_READY as usize]),
         })
     }
 
@@ -244,17 +245,14 @@ impl Emulator for Core {
             gba::WIDTH,
         )?;
         let released = self.drain.release(self.machine.sys.audio.available());
-        let mut pairs = self.machine.sys.audio.take(released)?;
+        let pairs = &mut self.audio_pairs[..released];
+        self.machine.sys.audio.take_into(pairs)?;
         let settings = self.machine.sys.settings;
         if settings.low_pass {
-            self.drain.filter(&mut pairs, settings.range);
+            self.drain.filter(pairs, settings.range);
         }
-        let samples: Vec<_> = pairs
-            .into_iter()
-            .map(|[left, right]| StereoSample { left, right })
-            .collect();
-        if !samples.is_empty() {
-            frame.write_audio(&samples)?;
+        if !pairs.is_empty() {
+            frame.write_audio_pairs(pairs)?;
         }
         Ok(Step::Continue)
     }
