@@ -1,20 +1,43 @@
-# retroflux-gba
+# Retroflux GBA
 
-[Download v0.2.1](https://github.com/nchapman/retroflux-gba/releases/tag/v0.2.1) · [Core installation](RELEASE.md)
+A Game Boy Advance emulator written in Rust for Retroflux and other libretro frontends.
 
-A Rust Game Boy Advance emulator tested against a pinned mGBA build on
-50 frozen gameplay routes (148,680 frames). See the [architecture plan](PLAN.md)
-and [roadmap](ROADMAP.md) for scope and verification.
+<a id="run-a-game"></a>
 
-`src/gba/mod.rs` owns the machine, `src/lib.rs` adapts it to the
-[Retroflux SDK](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/CORE_SDK.md),
-and `libretro/` exports the same implementation. The checks below need no
-game ROMs or reference core.
+## Quick start
 
-The core uses checked CPU decoders. Cargo fetches the SDK and Lab at
-revision `b6e28c7` from GitHub.
+1. Download the ZIP for your platform from [Releases](https://github.com/nchapman/retroflux-gba/releases).
+   Check it against `SHA256SUMS` before extracting. See [installation](RELEASE.md)
+   for CPU and OS requirements.
+2. Load the extracted core library in your frontend. In RetroArch,
+   put the library in the cores directory and the `.info` file in the core
+   info directory, then choose **Load Core**.
+3. Choose **Load Content** and open your own `.gba` file (up to 32 MiB).
+   The core implements BIOS services internally. External BIOS boot and
+   banked cartridges aren't supported. Starting without a game shows a white screen.
 
-## Build from source
+Use the first joypad's D-pad, A, B, L, R, Start and Select. The
+[core options](PLAN.md#gba-options-outside-acceptance) control audio filtering,
+opposing directions, frameskip and idle loop removal. Changing idle loop
+removal requires reloading the game.
+
+<a id="cartridge-clock-development-builds"></a>
+
+### Saves and cartridge clock
+
+Use in-game saves to move from v0.1.0 to v0.2.x. [Save states](PLAN.md#lifecycle-gates)
+require the same cartridge, options and snapshot format (v4 since v0.2.0).
+Loading a state doesn't rewind save RAM or the cartridge clock. For deterministic
+replay, restore all three from the same checkpoint.
+
+Since v0.2.0, cartridges with a word-aligned `SIIRTC_V` tag followed by three
+digits have a [clock](PLAN.md#cartridge-clock). It starts at 2000-01-01
+00:00:00 and advances only while the game runs. Games can set the date and
+time. Use a frontend that preserves `RETRO_MEMORY_RTC` alongside save RAM.
+
+<a id="build-from-source"></a>
+
+## Build and test
 
 Install [mise](https://mise.jdx.dev/), Git, Python 3 and Clang with ARMv4T
 support. On Debian or Ubuntu, also install `pkg-config`, `libasound2-dev`
@@ -26,7 +49,8 @@ cd retroflux-gba
 ```
 
 Review [mise.toml](mise.toml) before trusting it. Then install the pinned Rust
-toolchain, run the public checks and build the export:
+toolchain, run the public checks and build the export. These steps need
+no game ROMs, BIOS or reference core:
 
 ```sh
 mise trust
@@ -37,46 +61,46 @@ mise run build:export
 mise run conformance
 ```
 
-`check` includes a direct SDK vs debug libretro comparison on original
-keypad, RTC and SRAM probes: video, stereo samples, AV, RAM views and serialized state
-across input changes, restore, host battery edits, reset and fresh loads. `doctor:public`
-validates public plans and pins only. `build:export` builds the locked release
-workspace. `conformance` exercises the release library with an original
-probe and generates RetroArch metadata in `target/info/`.
+- `check` compares the SDK and debug libretro core on original keypad, RTC
+  and SRAM probes. It checks video, stereo samples, AV settings, RAM and
+  serialized state across input changes, restore, battery edits, reset and
+  fresh loads.
+- `doctor:public` validates public plans and pins only.
+- `build:export` builds the locked release workspace.
+- `conformance` exercises the release library with an original probe and
+  generates RetroArch metadata in `target/info/`. See [Windows setup](RELEASE.md#check-the-actual-export)
+  for the Lab executable requirement.
 
-## Run a game
-
-Load `target/release/libretroflux_gba_libretro.dylib` (`.so` on Linux) in
-a libretro frontend and open your own `.gba` file. No external BIOS is
-needed. Cartridge images must fit the 32 MiB Game Pak window; banked
-extensions are not supported.
-
-With the Retroflux frontend on PATH, try the release build (Linux: use `.so`):
+Cargo puts the core in `target/release/` as `libretroflux_gba_libretro.dylib`
+(macOS), `libretroflux_gba_libretro.so` (Linux) or `retroflux_gba_libretro.dll`
+(Windows). With Retroflux on PATH, run 60 frames without a window on macOS:
 
 ```sh
 retroflux run --core target/release/libretroflux_gba_libretro.dylib --headless --frames 60 game.gba
 ```
 
-### Cartridge clock (development builds)
-
-An aligned `SIIRTC_V` tag followed by three digits enables the clock. It
-starts at 2000-01-01 00:00:00 and runs only while the machine runs, not
-while paused or closed. Games can set the calendar and time. Use a frontend
-that preserves `RETRO_MEMORY_RTC` alongside save RAM across sessions. A
-machine snapshot alone does not rewind either region; for deterministic
-replay restore all three from the same checkpoint. See the [clock format
-and limits](PLAN.md#cartridge-clock).
-
 ## Development and verification
+
+The [last verified baseline](ROADMAP.md) matched pinned mGBA 0.10.5 on
+50 frozen gameplay routes (148,680 frames). This doesn't establish hardware
+accuracy or cover clock-dependent gameplay. [F-Zero audio differences](PLAN.md#gba-options-outside-acceptance)
+remain outside the acceptance suite.
+
+The [machine](src/gba/mod.rs) uses [checked CPU decoders](src/arm/).
+`src/lib.rs` adapts it to the [Retroflux SDK](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/CORE_SDK.md),
+and `libretro/` exports the same implementation. Compared with v0.2.1,
+`main` uses the [shared low-pass filter](docs/quality.md#low-pass-comparison)
+and pins the SDK and Lab to `b6e28c7`.
 
 Run `mise run lab -- suite list` to see gameplay suites. The first Lab run
 builds the pinned revision with Cargo and caches it across projects.
-For a trusted development build, set
-`RETROFLUX_LAB` to its executable path.
+To override it, set `RETROFLUX_LAB` to the absolute path of a trusted build.
 
 See [quality checks](docs/quality.md) for coverage, dependency audits,
 advisory lints, ROM-free benchmark comparisons and
 [native frame profiling](docs/quality.md#profile-native-frame-work).
+
+### Private gameplay checks
 
 Read [PLAN.md](PLAN.md) and [ROADMAP.md](ROADMAP.md) before implementing devices.
 Copy `retroflux.local.example.toml` to `retroflux.local.toml` for private paths.
@@ -91,8 +115,9 @@ unset `RETROFLUX_LAB` for pinned release checks.
 - `mise run verify:full` builds once, then runs doctor, power-on verification,
   reset and restore transitions, and battery checks in order.
 - `mise run release:check` runs `check`, `doctor:public`, `audit`, `coverage`
-  and `verify:full`, stopping at the first failed gate. It does not publish anything. Optional
-  TAS diagnostics remain separate (`mise run verify:tas`).
+  and `verify:full`, stopping at the first failure without publishing.
+  Run `conformance` and [optional TAS diagnostics](suites/gameplay/diagnostics/tas.md)
+  (`mise run verify:tas`) separately.
 
 See [gameplay verification](suites/gameplay/README.md) for project commands
 and [release preparation](RELEASE.md) for binary qualification and packaging.

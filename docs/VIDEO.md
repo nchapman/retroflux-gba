@@ -6,7 +6,9 @@ BG2 affine tiles with OBJ, windows, color effects and the backdrop. Mode 1
 uses a flat map of byte tile indices. BG2X/Y are signed 20.8 reference
 coordinates; signed 8.8 PA/PC advance across a line and PB/PD advance the
 reference between lines. Out-of-map coordinates are transparent unless
-BG2CNT requests wrapping. Mode 2 is not covered by this implementation.
+BG2CNT requests wrapping. Mode 2 composes BG2 and BG3 with independent
+transforms. The [renderer test](../src/gba/video/layers.rs) checks that
+reloading BG2's reference leaves BG3's line displacement intact.
 
 Affine objects select a matrix from the fourth halfwords of four OAM
 entries. Transform the displacement from the center of the display bounds
@@ -23,7 +25,6 @@ OBJ tile numbers below 512 overlap bitmap storage and are unavailable.
 
 - `bitmap`: Mode 4 page selection, affine scaling, transparent indices,
   darkening and an opaque sprite from the upper OBJ tile range.
-
 - `videoaffine`: Mode 1, negative horizontal step and fractional shear,
   a nonzero map byte, transparent texels over text, and a mid-frame switch
   from clipping to wrapping.

@@ -31,10 +31,10 @@ still run from power-on. Recheck the full suite after a change.
 
 ## Correctness checks for the fast paths
 
-- `tests/cpu.rs` compares Thumb waits against single stepping across different
-  deadlines. Only complete iterations with identical registers, flags and
-  pipeline can repeat. RAM and the display status latches are stable between
-  device events; a timer can change on every instruction.
+- [Thumb fast-path tests](../tests/thumb_fast.rs) compare waits against single
+  stepping across different deadlines. Only complete iterations with identical
+  registers, flags and pipeline can repeat. RAM and the display status latches
+  are stable between device events; a timer can change on every instruction.
 - `src/gba/video/cache.rs` checks memory changes between and within frames.
   A reused row still advances the affine and layer-enable state. Tile drawing
   is checked against scalar composition in `src/gba/video/layers.rs`.

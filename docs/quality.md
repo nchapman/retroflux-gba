@@ -5,11 +5,12 @@ The SDK adapter in `src/lib.rs` maps options, input and AV onto the
 `src/gba/bus.rs` and `src/timeline.rs` are the access and timing boundaries.
 For cartridge protocol state see `src/gba/save.rs`; for restore validation
 start at `src/state.rs`. Keep host save bytes out of machine snapshots.
-Snapshots retain version 3: `state_record!` uses declaration order in each
-wire list, not Rust struct layout. Protocol tags occupy one byte and `usize`
-indices use checked little-endian `u32`. The wire tests pin a full image from
-the previous codec and exact Flash bytes. Decode into a fresh candidate and
-validate before committing; never serialize host battery bytes or scratch caches.
+[Snapshot format v4](../PLAN.md#lifecycle-gates) uses `state_record!` to
+encode fields in wire-list order, not Rust struct layout. Protocol tags
+occupy one byte and `usize` indices use checked little-endian `u32`. The
+wire tests pin a [full v4 image](../src/state/tests.rs) and exact Flash bytes.
+Decode into a fresh candidate and validate before committing; never serialize
+host battery bytes, persistent clock data or scratch caches.
 
 ## Public checks
 
@@ -43,6 +44,7 @@ For native/export parity alone, run `cargo build --locked --workspace` then
 `cargo run --locked --example export_parity`. The keypad and SRAM probes
 compare normalized output, RAM and checkpoints, including writes observed
 after restore, reset and importing the battery into freshly loaded sessions.
+The RTC probe checks clock advancement and persistence across reset.
 
 ## Inspect register accesses during frozen gameplay
 
@@ -247,6 +249,6 @@ Counter series describe executed work, not host time or guest hardware totals:
 
 All distributions retain zero buckets, so Lab can distinguish measured
 inactivity from missing coverage. Select either dispatch counter in the
-timeline to see its related groups. The [decoder profiling workflow](https://github.com/nchapman/retroflux/blob/5f0edbb64e400f819bf04ff0456f3364cce81fd8/docs/profiling.md#profile-a-cpu-decoder)
+timeline to see its related groups. The [decoder profiling workflow](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/docs/profiling.md#profile-a-cpu-decoder)
 explains how to select contrasting cases and check a proposed optimization.
 Shares describe work, not the fraction of frame time spent in a device.

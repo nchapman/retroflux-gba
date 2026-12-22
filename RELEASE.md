@@ -16,8 +16,9 @@ GitHub's automatic source links don't include dependencies.
 This product versions independently of Retroflux and other
 cores. Keep the SDK and Lab at the same published Git commit; update all pin
 references and the lockfile together. The [snapshot format](src/state.rs)
-is v3 in v0.1.0 and v4 in v0.2.0. Snapshots are not
-interchangeable across those versions.
+is v3 in v0.1.0 and v4 in both v0.2.0 and v0.2.1. Use
+[in-game saves](README.md#saves-and-cartridge-clock) to move between
+formats; snapshots are not interchangeable.
 
 ## Check the actual export
 
@@ -44,9 +45,10 @@ sound quality, reference accuracy or all hardware modes. On success review
 
 ## Qualification gates
 
-- Run `mise run release:check` on a clean checkout with authorized local
-  inputs. Record the commit, SDK pin, toolchain, lock hashes, conformance,
-  frozen replay and lifecycle results; report skips and first differences.
+- Run `mise run conformance` separately: `mise run release:check` does not
+  include it. Run both on a clean checkout with authorized local inputs.
+  Record the commit, SDK pin, toolchain, lock hashes, conformance, frozen
+  replay and lifecycle results; report skips and first differences.
 - The manual [export preflight](.github/workflows/export-builds.yml) checks
   architecture and symbols only: Windows x86-64, Linux x86-64, macOS ARM64
   and Android arm64-v8a. It does not upload or publish. Test the same packaged

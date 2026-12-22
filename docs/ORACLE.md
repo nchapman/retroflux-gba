@@ -326,10 +326,10 @@ Learned from failed probes; each one cost an afternoon:
 
 ## Tools
 
-- `tools/mkrom.py SRC.s OUT.gba`: clang `arm-none-eabi` `armv4t` assembly at
+- `python3 tools/mkrom.py SRC.s OUT.gba`: clang `arm-none-eabi` `armv4t` assembly at
   `0x080000C0` behind a minimal header, `R_ARM_ABS32` relocations applied.
-- `tools/capture.py CORE ROM --frames N --out DIR`: writes per-step RGB565
-  words, RGBA, BMP, `summary.txt` with sample counts, and `audio.bin`. Run
-  with `PYTHONUNBUFFERED=1`; default options `mgba_use_bios=OFF`,
-  `mgba_frameskip=0`. The dylib lives outside the tree at
-  `.retroflux/reference/mgba_libretro.dylib` (ignored by Git).
+- `python3 -u tools/capture.py CORE ROM --frames N --out DIR`: writes per-step
+  RGB565 words, RGBA, BMP, `summary.txt` with sample counts, and `audio.bin`.
+  The tool sets no core options by default. For the [pinned reference](../suites/gameplay/README.md#reference),
+  append `--set mgba_use_bios=OFF --set mgba_frameskip=0`. Use only a trusted
+  library and keep it and the capture directory out of Git.
