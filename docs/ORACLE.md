@@ -179,13 +179,17 @@ Read (`gba.c` `GBASwi`, `bios.c`, `hle-bios.s`) and confirmed with the
 
 ## ROM loading heuristic
 
-Read (`gba.c` `GBAIsMB`). An image at most 256 KiB is treated as a multiboot
-binary (loaded to EWRAM, entry `0x020000C0`, no cartridge mapped) when any of
-the 128 words at file offsets `0xC0–0x2BF` lies in `0x02000000–0x0203FFFF`,
-including the literal loaded by an ARM `ldr rX, [pc, #imm]` found there.
-Two or more cartridge-range words in the same window cancel that. The frozen
-suite images are all larger than 256 KiB, so the heuristic never fires there;
-probe ROMs must keep EWRAM literals out of the window (or exceed 256 KiB).
+In mGBA `26b7884`, `gba.c` (`GBAIsMB`) checks images up to 256 KiB for
+an entry branch at `0xC0` before looking for relocation literals. Its fallback
+uses `~0x1FFFF` for both address tests: `0x02000000–0x0201FFFF` for RAM and
+`0x08000000–0x0801FFFF` for ROM. One RAM reference and fewer than two ROM
+references indicate a download. The oracle also follows PC-relative loads.
+
+Retroflux recognizes standard fixed headers, unconditional entry branches
+and direct literals in the next 128 words. Unfixed headers and indirect-only
+signatures may classify differently. Downloads start in EWRAM at `0x020000C0`
+without a cartridge; reset repeats the download. The frozen suite images all
+exceed 256 KiB, so use separate small probes to exercise this path.
 
 ## Instruction set edges
 

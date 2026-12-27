@@ -269,13 +269,50 @@ pub struct Gba {
     pub cpu: Cpu,
     /// Memory, peripherals and the clock.
     pub sys: System,
+    // Immutable download, distinct from both cartridge space and live EWRAM.
+    pub(crate) download: Vec<u8>,
+}
+
+// mGBA 26b7884, GBAIsMB: small downloads share the cartridge header.
+// Prefer an explicit second entry branch, then look for relocation literals
+// in the startup code when that slot is empty or ambiguous.
+fn is_multiboot(image: &[u8]) -> bool {
+    if !(0xc4..=crate::memory::EWRAM_SIZE).contains(&image.len())
+        || image[3] != 0xea
+        || image[0xb2] != 0x96
+    {
+        return false;
+    }
+    let entry = u32::from_le_bytes(image[0xc0..0xc4].try_into().unwrap());
+    if entry >> 24 == 0xea {
+        match entry & 0xffffff {
+            0 | 7 | 0x800000.. => return false,
+            6 => {}
+            _ => return true,
+        }
+    }
+    let mut ram = false;
+    let mut cart = 0;
+    for word in image[0xc4..].as_chunks::<4>().0.iter().take(128) {
+        match u32::from_le_bytes(*word) {
+            0x0200_0000..=0x0201_ffff => ram = true,
+            0x0800_0000..=0x0801_ffff => cart += 1,
+            _ => {}
+        }
+    }
+    ram && cart < 2
 }
 
 impl Gba {
-    /// A machine at the firmware hand-off for a cartridge image (none when
-    /// the image is empty).
-    pub fn new(rom: Vec<u8>) -> Self {
+    /// Start a cartridge or Multiboot download at the firmware hand-off.
+    pub fn new(mut rom: Vec<u8>) -> Self {
+        let download = if is_multiboot(&rom) {
+            std::mem::take(&mut rom)
+        } else {
+            Vec::new()
+        };
         let mut gba = Self {
+            download,
             cpu: Cpu::new(),
             sys: System::new(rom),
         };
@@ -285,8 +322,7 @@ impl Gba {
         gba
     }
 
-    /// Reset to the firmware hand-off: the cartridge entry point with the
-    /// firmware's state at the end of its boot sequence.
+    /// Reset to the firmware hand-off, repeating any Multiboot transfer.
     pub fn reset(&mut self) {
         let rom = std::mem::take(&mut self.sys.mem.rom);
         self.cpu = Cpu::new();
@@ -307,6 +343,9 @@ impl Gba {
         self.sys = sys;
         let entry = if self.sys.mem.rom_len() >= 0xC4 {
             BASE_CART
+        } else if !self.download.is_empty() {
+            self.sys.mem.ewram[..self.download.len()].copy_from_slice(&self.download);
+            0x0200_00c0
         } else {
             0x0200_0000
         };
@@ -449,6 +488,22 @@ mod deadlines;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multiboot_reloads_the_download_into_work_ram_on_reset() {
+        let mut image = vec![0; 512];
+        image[3] = 0xea;
+        image[0xb2] = 0x96;
+        image[0xc0..0xc4].copy_from_slice(&0xea00_0008u32.to_le_bytes());
+        let mut gba = Gba::new(image.clone());
+        for _ in 0..2 {
+            assert_eq!(&gba.sys.mem.ewram[..image.len()], image);
+            assert!(gba.sys.mem.rom.is_empty());
+            assert_eq!(gba.cpu.prefetch[0], 0xea00_0008);
+            gba.sys.mem.ewram.fill(0xff);
+            gba.reset();
+        }
+    }
 
     #[test]
     fn bios_byte_stores_can_mask_interrupts_and_halt() {

@@ -10,6 +10,30 @@ fn snapshot(core: &Core) -> Vec<u8> {
 }
 
 #[test]
+fn multiboot_restore_keeps_live_ram_and_original_reset_image_separate() {
+    let mut image = [0; 512];
+    image[3] = 0xea;
+    image[0xb2] = 0x96;
+    image[0xe0..0xe4].copy_from_slice(&0x0200_0100u32.to_le_bytes());
+    let mut core = Core::load(Content::Bytes(&image)).unwrap();
+    assert_eq!(core.save_ram_bytes(), 0);
+    core.machine.sys.mem.ewram[3] = 42;
+    let state = snapshot(&core);
+    core.reset();
+    core.restore(&state).unwrap();
+    assert_eq!(core.machine.sys.mem.ewram[3], 42);
+    core.reset();
+    assert_eq!(&core.machine.sys.mem.ewram[..image.len()], &image);
+
+    // A small cartridge can also reference RAM, but links its code in ROM.
+    for offset in [0xe4, 0xe8] {
+        image[offset..offset + 4].copy_from_slice(&0x0800_0100u32.to_le_bytes());
+    }
+    let cart = Core::load(Content::Bytes(&image)).unwrap();
+    assert_eq!(cart.machine.sys.mem.rom, image);
+}
+
+#[test]
 fn failed_restore_never_replaces_live_state() {
     let mut core = Core::load(Content::Bytes(&[0; 256])).unwrap();
     let initial = snapshot(&core);

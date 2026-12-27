@@ -146,7 +146,7 @@ impl Field for Vec<u8> {
 record!(([u32; 8], u32, u32) { 0, 1, 2 } skip { .. });
 record!(Drain { average, filtered } check |d| (0.0..=2048.0).contains(&d.average)
     && d.filtered.iter().all(|v| i16::try_from(*v).is_ok()));
-record!(gba::Gba { cpu, sys });
+record!(gba::Gba { cpu, sys } skip { download });
 record!(gba::System {
     mem, timeline, regs, video, timers, audio, dma, bus, bios_prefetch, bios_stall,
     last_prefetched_pc, halted, early_exit, keys, keypad_match, settings, options_updated, dma_pc, cpu_pc, performing_dma, cpu_blocked,
@@ -283,6 +283,7 @@ impl Core {
         let mut machine = gba::Gba {
             cpu: Cpu::new(),
             sys: gba::System::new(Vec::new()),
+            download: Vec::new(),
         };
         let mut drain = Drain::new();
         machine.read_field(&mut input)?;
@@ -299,6 +300,7 @@ impl Core {
         if mem.rtc.is_some() != live.rtc.is_some() {
             return Err("snapshot has different cartridge hardware".into());
         }
+        machine.download = std::mem::take(&mut self.machine.download);
         mem.save.inherit_data(&mut live.save);
         mem.rom_mask = live.rom_mask;
         mem.rom = std::mem::take(&mut live.rom);
