@@ -96,7 +96,7 @@ pub struct System {
     pub(crate) options_updated: bool,
     /// Program counter when the DMA in flight began, for open-bus reads.
     pub dma_pc: u32,
-    /// Program counter of the last instruction begun.
+    /// Scratch PC for DMA arbitration. Keep zero outside callbacks for v4 states.
     pub cpu_pc: u32,
     /// True while a DMA element is being moved.
     pub performing_dma: bool,
@@ -172,7 +172,9 @@ impl System {
     /// the CPU's run at its first element.
     pub fn dma_write_control(&mut self, channel: usize, control: u16, cpu: &mut Cpu) -> u16 {
         let mut dma = self.dma;
+        self.cpu_pc = cpu.r[15];
         let stored = dma.write_control(channel, control, self, cpu.cycles);
+        self.cpu_pc = 0;
         if let Some(first) = dma.first_element(self) {
             cpu.next_event = cpu.next_event.min(first);
         }
@@ -183,7 +185,9 @@ impl System {
     /// Fire the pending DMA element event.
     pub fn dma_service(&mut self, cpu: &mut Cpu, late: i64) {
         let mut dma = self.dma;
+        self.cpu_pc = cpu.r[15];
         dma.service(cpu, self, late);
+        self.cpu_pc = 0;
         self.dma = dma;
     }
 
@@ -430,10 +434,14 @@ impl Gba {
         while let Some((event, late)) = self.sys.timeline.pop_due() {
             self.handle_event(event, late);
         }
+        self.sys.cpu_pc = 0;
         self.sys.timeline.next(0).unwrap_or(i64::MAX)
     }
 
     fn handle_event(&mut self, event: Event, late: i64) {
+        // mGBA 26b7884 GBADMAUpdate captures the pipeline PC whenever it
+        // schedules a beat, including video and timer-triggered requests.
+        self.sys.cpu_pc = self.cpu.r[15];
         #[cfg(feature = "profile")]
         crate::profile::add(crate::profile::Counter::Events, 1);
         match event {
@@ -542,6 +550,26 @@ mod tests {
         gba.sys.timeline.advance(32768);
         gba.fire_due();
         assert_eq!(gba.sys.audio.available(), 64);
+    }
+
+    #[test]
+    fn first_unmapped_read_after_dma_sees_the_transfer_not_the_prefetch() {
+        let mut gba = Gba::new(vec![0; 512]);
+        gba.cpu.cycles = 0;
+        gba.sys.mem.iwram[..4].copy_from_slice(&0x5678_1234u32.to_le_bytes());
+        gba.sys.write32(&mut gba.cpu, 0x0400_00D4, 0x0300_0000);
+        gba.sys.write32(&mut gba.cpu, 0x0400_00D8, 0x0300_0010);
+        gba.sys.write32(&mut gba.cpu, 0x0400_00DC, 0x8000_0002);
+        gba.cpu.r[15] += 4;
+        for _ in 0..3 {
+            let delay = gba.sys.timeline.until(Event::Dma, 0).unwrap();
+            gba.sys.timeline.advance(delay);
+            gba.fire_due();
+        }
+        gba.cpu.r[15] += 4;
+        assert_eq!(io::load_bad(&gba.sys, &gba.cpu), 0x5678_5678);
+        gba.cpu.r[15] += 4;
+        assert_eq!(io::load_bad(&gba.sys, &gba.cpu), gba.cpu.prefetch[1]);
     }
 
     #[test]
