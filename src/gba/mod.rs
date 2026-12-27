@@ -345,11 +345,21 @@ impl Gba {
             rtc.reset();
         }
         self.sys = sys;
+        if !self.download.is_empty() {
+            // mGBA 26b7884 force-skips the firmware for downloads. No reset
+            // instructions have set LR, raised carry or advanced the clock.
+            self.sys.mem.ewram[..self.download.len()].copy_from_slice(&self.download);
+            let entry = if self.sys.mem.ewram[0xc0..0xc4] == [0; 4] {
+                0x0200_0000
+            } else {
+                0x0200_00c0
+            };
+            self.cpu.cpsr = arm::MODE_SYSTEM;
+            self.cpu.jump(&mut self.sys, entry);
+            return;
+        }
         let entry = if self.sys.mem.rom_len() >= 0xC4 {
             BASE_CART
-        } else if !self.download.is_empty() {
-            self.sys.mem.ewram[..self.download.len()].copy_from_slice(&self.download);
-            0x0200_00c0
         } else {
             0x0200_0000
         };
@@ -503,6 +513,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn multiboot_with_empty_second_entry_starts_at_the_image_base() {
+        let mut image = vec![0; 512];
+        image[..4].copy_from_slice(&0xea00_0036u32.to_le_bytes()); // b 0x020000e0
+        image[0xb2] = 0x96;
+        let program = [
+            0xe3a0_1301u32, // mov r1, #0x04000000
+            0xe3a0_2502,    // mov r2, #0x00800000
+            0xe581_2100,    // str r2, [r1, #0x100] (start timer 0)
+            0xeaff_fffe,    // b .
+            0x0200_00e0,    // relocation literal
+        ];
+        for (slot, word) in image[0xe0..].as_chunks_mut::<4>().0.iter_mut().zip(program) {
+            slot.copy_from_slice(&word.to_le_bytes());
+        }
+        let mut gba = Gba::new(image);
+        for _ in 0..2 {
+            assert_eq!(gba.cpu.prefetch[0], 0xea00_0036);
+            gba.run_frame();
+            assert_eq!(gba.sys.timers.timer[0].last_event, 30);
+            assert_eq!(gba.cpu.r[arm::LR], 0);
+            assert_eq!(gba.cpu.cpsr, arm::MODE_SYSTEM);
+            gba.sys.mem.ewram[0xc0] = 1;
+            gba.reset();
+        }
+    }
+
+    #[test]
     fn multiboot_reloads_the_download_into_work_ram_on_reset() {
         let mut image = vec![0; 512];
         image[3] = 0xea;
@@ -513,6 +550,9 @@ mod tests {
             assert_eq!(&gba.sys.mem.ewram[..image.len()], image);
             assert!(gba.sys.mem.rom.is_empty());
             assert_eq!(gba.cpu.prefetch[0], 0xea00_0008);
+            assert_eq!(gba.cpu.r[arm::LR], 0);
+            assert_eq!(gba.cpu.cpsr, arm::MODE_SYSTEM);
+            assert_eq!(gba.cpu.cycles, 0);
             gba.sys.mem.ewram.fill(0xff);
             gba.reset();
         }
