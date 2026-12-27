@@ -36,6 +36,29 @@ fn reset_retains_vram_but_clears_palette_oam_and_work_ram() {
 }
 
 #[test]
+fn register_ram_reset_restores_bus_and_interrupt_defaults_only_for_bit_seven() {
+    use native_retroflux_gba::gba::{bios, io};
+    let mut gba = Gba::new(vec![0; 512]);
+    let (sys, cpu) = (&mut gba.sys, &mut gba.cpu);
+    io::write(sys, cpu, io::WAITCNT, 0x4014);
+    io::write(sys, cpu, io::IE, 1);
+    io::write(sys, cpu, io::IME, 1);
+    sys.set_reg(io::IF, 2);
+    io::write(sys, cpu, io::BG2PA, 12);
+    io::write(sys, cpu, io::TM0CNT_HI, 0x80);
+    cpu.r[0] = 0x01;
+    bios::swi(cpu, sys, bios::REGISTER_RAM_RESET);
+    assert_eq!(sys.reg(io::WAITCNT), 0x4014);
+    cpu.r[0] = 0x80;
+    bios::swi(cpu, sys, bios::REGISTER_RAM_RESET);
+    for port in [io::WAITCNT, io::IE, io::IME, io::IF, io::TM0CNT_HI] {
+        assert_eq!(sys.reg(port), 0, "register {port:#x}");
+    }
+    assert!(!sys.mem.prefetch);
+    assert_eq!(sys.reg(io::BG2PA), 0x100);
+}
+
+#[test]
 fn register_ram_reset_leaves_multiplayer_for_gpio_only_when_requested() {
     use native_retroflux_gba::gba::{bios, io};
     let mut gba = Gba::new(vec![0; 512]);
