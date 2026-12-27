@@ -374,6 +374,9 @@ fn dma_write(sys: &mut System, cpu: &mut Cpu, channel: usize, offset: u32, value
     };
     if offset < 8 {
         write32(sys, cpu, pair, combined);
+        // Keep the written half for the next partial write even when the
+        // channel rejects the incomplete address (e.g. SAD low before high).
+        sys.set_reg(address, value);
     } else if offset == 8 {
         let count = if channel == 3 { value } else { value & 0x3FFF };
         sys.dma.write_count(channel, count);
