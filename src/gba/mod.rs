@@ -351,6 +351,11 @@ impl Gba {
         };
         self.cpu.r[arm::LR] = entry;
         self.cpu.jump(&mut self.sys, entry);
+        if entry == BASE_CART {
+            // mGBA 26b7884 hle-bios.s resetBase: the cartridge branch
+            // leaves the speculative LDR r1, [lr] on the protected BIOS bus.
+            self.sys.bios_prefetch = 0xe59e_1000;
+        }
         // The no-BIOS handoff precedes the first instruction, but the
         // free-running DAC already counts these startup cycles.
         self.cpu.cycles = 28;

@@ -3,6 +3,19 @@
 use native_retroflux_gba::gba::Gba;
 
 #[test]
+fn cartridge_entry_preserves_the_firmware_bus_latch() {
+    let mut rom = vec![0; 512];
+    rom[..4].copy_from_slice(&0xea00_002eu32.to_le_bytes());
+    let mut gba = Gba::new(rom);
+    for _ in 0..2 {
+        assert_eq!(gba.sys.read32(&gba.cpu, 0), 0xe59e_1000);
+        assert_eq!(gba.sys.read8(&gba.cpu, 0xc3), 0xe5);
+        gba.sys.bios_prefetch = 0;
+        gba.reset();
+    }
+}
+
+#[test]
 fn reset_retains_vram_but_clears_palette_oam_and_work_ram() {
     let mut gba = Gba::new(Vec::new());
     let mem = &mut gba.sys.mem;

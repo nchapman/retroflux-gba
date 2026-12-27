@@ -211,6 +211,14 @@ fn version_four_wire_image() {
     let image = snapshot(&core);
     assert_eq!(
         blake3::hash(&image).to_hex().as_str(),
+        "df6f0a473a9214bc88b39ea05c13008184e00d5968b7abe09336ed370ef3fcd8"
+    );
+    // Earlier v4 builds started with a zero BIOS latch. Reconstruct that
+    // machine state to pin the original wire layout independently of reset.
+    core.machine.sys.bios_prefetch = 0;
+    let image = snapshot(&core);
+    assert_eq!(
+        blake3::hash(&image).to_hex().as_str(),
         "9d60818ad0dd04e6a200d12cef2eb37d3468f5db769b98c13a62ea6c0417ab7c"
     );
 }
