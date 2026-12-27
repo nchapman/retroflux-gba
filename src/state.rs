@@ -231,7 +231,7 @@ fn valid_window(cpu: &Cpu, live: &Memory) -> bool {
         (3, 0) => memory::IWRAM_SIZE as u32 - 1,
         (5, 0) => memory::PALETTE_SIZE as u32 - 1,
         (6, 0) => 0xffff,
-        (6, 0x8000) => 0x7fff,
+        (6, 0x1_0000) => 0x7fff,
         (7, 0) => memory::OAM_SIZE as u32 - 1,
         (8..=13, 0) if !live.rom.is_empty() => live.rom_mask,
         (0xff, 0) => return matches!(cpu.active_mask, 0 | 2),
@@ -294,6 +294,10 @@ impl Core {
         }
         let mem = &mut machine.sys.mem;
         let live = &mut self.machine.sys.mem;
+        // Earlier v4 snapshots stored the OBJ window base in halfwords.
+        if machine.cpu.active_region == 6 && machine.cpu.active_offset == 0x8000 {
+            machine.cpu.active_offset = 0x1_0000;
+        }
         if !valid_window(&machine.cpu, live) {
             return Err("invalid snapshot fetch window".into());
         }

@@ -144,6 +144,26 @@ fn arm_test_instructions_take_the_shifter_carry() {
 }
 
 #[test]
+fn thumb_vram_fetch_advances_one_halfword_at_a_time() {
+    let mut gba = rom(&words(&[0xe12f_ff10])); // bx r0
+    gba.cpu.r[0] = 0x0600_e001;
+    gba.sys.mem.vram[0xe000..0xe008].copy_from_slice(&halfwords(&[0x2101, 0x3102, 0x3104, 0x3108]));
+    step(&mut gba, 6);
+    assert_eq!(gba.cpu.r[1], 15);
+}
+
+#[test]
+fn arm_vram_fetch_uses_the_object_bank_and_its_mirror() {
+    for address in [0x0601_0000, 0x0601_8000] {
+        let mut gba = rom(&words(&[0xe12f_ff10]));
+        gba.cpu.r[0] = address;
+        gba.sys.mem.vram[0x10000..0x10004].copy_from_slice(&0xe3a0_102au32.to_le_bytes());
+        step(&mut gba, 3);
+        assert_eq!(gba.cpu.r[1], 42);
+    }
+}
+
+#[test]
 fn thumb_game_pak_prefetch_drives_both_open_bus_halfwords() {
     // ldrh r0, [r1, #2]; ldr r2, [r1]; movs r3, #42; movs r4, #17
     let mut gba = thumb_rom(&[], &[0x8848, 0x680A, 0x232A, 0x2411]);

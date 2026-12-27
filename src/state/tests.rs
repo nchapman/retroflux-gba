@@ -10,6 +10,26 @@ fn snapshot(core: &Core) -> Vec<u8> {
 }
 
 #[test]
+fn object_code_window_resumes_from_current_and_legacy_v4_states() {
+    let mut core = Core::load(Content::Bytes(&[0; 256])).unwrap();
+    let machine = &mut core.machine;
+    machine.sys.mem.vram[0x10008..0x1000c].copy_from_slice(&0xe3a0_102au32.to_le_bytes());
+    machine.cpu.jump(&mut machine.sys, 0x0601_0000);
+    let current = snapshot(&core);
+    core.machine.cpu.active_offset = 0x8000;
+    let legacy = snapshot(&core);
+    for state in [current, legacy] {
+        core.reset();
+        core.restore(&state).unwrap();
+        let machine = &mut core.machine;
+        for _ in 0..3 {
+            crate::arm::step(&mut machine.cpu, &mut machine.sys);
+        }
+        assert_eq!(machine.cpu.r[1], 42);
+    }
+}
+
+#[test]
 fn multiboot_restore_keeps_live_ram_and_original_reset_image_separate() {
     let mut image = [0; 512];
     image[3] = 0xea;
