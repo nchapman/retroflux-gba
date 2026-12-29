@@ -493,6 +493,23 @@ mod tests {
     }
 
     #[test]
+    fn split_source_writes_keep_the_offset_until_the_region_is_set() {
+        let mut gba = crate::gba::Gba::new(vec![]);
+        gba.cpu.cycles = 0;
+        let sys = &mut gba.sys;
+        let dma = 0x0400_0000 + io::DMA0SAD_LO + io::DMA_SPACING;
+        sys.mem.iwram[0x24..0x28].copy_from_slice(&[1, 2, 3, 4]);
+        sys.write16(&mut gba.cpu, dma, 0x24);
+        assert_eq!(sys.dma.channel[1].source, 0); // Not yet a valid region.
+        sys.write16(&mut gba.cpu, dma + 2, 0x0300);
+        sys.write32(&mut gba.cpu, dma + 4, 0x0200_0000);
+        sys.write32(&mut gba.cpu, dma + 8, 0x8400_0001);
+        sys.timeline.advance(DMA_START_DELAY);
+        gba.fire_due();
+        assert_eq!(&gba.sys.mem.ewram[..4], &[1, 2, 3, 4]);
+    }
+
+    #[test]
     fn incrementing_past_the_game_pak_window_keeps_clocking_dma() {
         let mut gba = pending_copy(0x0300_0000, 0x0fff_fffc, 1 << 10);
         let sys = &mut gba.sys;

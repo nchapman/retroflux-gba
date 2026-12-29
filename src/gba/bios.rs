@@ -348,6 +348,28 @@ fn register_ram_reset(cpu: &mut Cpu, sys: &mut System) {
         io::write(sys, cpu, io::SIODATA8, 0);
         io::write(sys, cpu, io::RCNT, io::RCNT_INITIAL);
     }
+    if registers & 0x80 != 0 {
+        // mGBA 26b7884 _RegisterRamReset: use device writes rather than
+        // clearing the register file, so pending events and wait tables agree.
+        for range in [
+            io::DISPSTAT..0x4e,
+            0x50..0x56,
+            io::DMA0SAD_LO..io::DMA0SAD_LO + 4 * io::DMA_SPACING,
+            io::TM0CNT_LO..io::TM0CNT_LO + 16,
+        ] {
+            for port in range.step_by(2) {
+                let value = match port {
+                    io::BG2PA | io::BG2PD | io::BG3PA | io::BG3PD => 0x100,
+                    _ => 0,
+                };
+                io::write(sys, cpu, port, value);
+            }
+        }
+        io::write(sys, cpu, io::IE, 0);
+        io::write(sys, cpu, io::IF, 0xffff);
+        io::write(sys, cpu, io::WAITCNT, 0);
+        io::write(sys, cpu, io::IME, 0);
+    }
 }
 
 /// Stop: without a frontend sleep hook the reference only forces an event

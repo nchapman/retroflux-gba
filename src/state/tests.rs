@@ -10,6 +10,50 @@ fn snapshot(core: &Core) -> Vec<u8> {
 }
 
 #[test]
+fn object_code_window_resumes_from_current_and_legacy_v4_states() {
+    let mut core = Core::load(Content::Bytes(&[0; 256])).unwrap();
+    let machine = &mut core.machine;
+    machine.sys.mem.vram[0x10008..0x1000c].copy_from_slice(&0xe3a0_102au32.to_le_bytes());
+    machine.cpu.jump(&mut machine.sys, 0x0601_0000);
+    let current = snapshot(&core);
+    core.machine.cpu.active_offset = 0x8000;
+    let legacy = snapshot(&core);
+    for state in [current, legacy] {
+        core.reset();
+        core.restore(&state).unwrap();
+        let machine = &mut core.machine;
+        for _ in 0..3 {
+            crate::arm::step(&mut machine.cpu, &mut machine.sys);
+        }
+        assert_eq!(machine.cpu.r[1], 42);
+    }
+}
+
+#[test]
+fn multiboot_restore_keeps_live_ram_and_original_reset_image_separate() {
+    let mut image = [0; 512];
+    image[3] = 0xea;
+    image[0xb2] = 0x96;
+    image[0xe0..0xe4].copy_from_slice(&0x0200_0100u32.to_le_bytes());
+    let mut core = Core::load(Content::Bytes(&image)).unwrap();
+    assert_eq!(core.save_ram_bytes(), 0);
+    core.machine.sys.mem.ewram[3] = 42;
+    let state = snapshot(&core);
+    core.reset();
+    core.restore(&state).unwrap();
+    assert_eq!(core.machine.sys.mem.ewram[3], 42);
+    core.reset();
+    assert_eq!(&core.machine.sys.mem.ewram[..image.len()], &image);
+
+    // A small cartridge can also reference RAM, but links its code in ROM.
+    for offset in [0xe4, 0xe8] {
+        image[offset..offset + 4].copy_from_slice(&0x0800_0100u32.to_le_bytes());
+    }
+    let cart = Core::load(Content::Bytes(&image)).unwrap();
+    assert_eq!(cart.machine.sys.mem.rom, image);
+}
+
+#[test]
 fn failed_restore_never_replaces_live_state() {
     let mut core = Core::load(Content::Bytes(&[0; 256])).unwrap();
     let initial = snapshot(&core);
@@ -184,6 +228,14 @@ fn version_four_wire_image() {
     // Full image from the original v4 codec, including its SHA-256 trailer.
     let mut core = Core::load(Content::Bytes(&[0; 256])).unwrap();
     core.machine.run_frame();
+    let image = snapshot(&core);
+    assert_eq!(
+        blake3::hash(&image).to_hex().as_str(),
+        "df6f0a473a9214bc88b39ea05c13008184e00d5968b7abe09336ed370ef3fcd8"
+    );
+    // Earlier v4 builds started with a zero BIOS latch. Reconstruct that
+    // machine state to pin the original wire layout independently of reset.
+    core.machine.sys.bios_prefetch = 0;
     let image = snapshot(&core);
     assert_eq!(
         blake3::hash(&image).to_hex().as_str(),

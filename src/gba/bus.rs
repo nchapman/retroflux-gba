@@ -480,25 +480,14 @@ impl System {
         let bytes = match cpu.active_region {
             2 => &mem.ewram,
             5 => &mem.palette,
-            6 => return Self::read_vram_code(mem, offset, cpu.thumb()),
+            // The latched window already handles mirrors and instruction
+            // alignment. A second word mask would repeat each Thumb opcode.
+            6 if cpu.thumb() => return u32::from(read_u16(&mem.vram, offset as u32)),
+            6 => &mem.vram,
             7 => &mem.oam,
             _ => return DEAD_BEEF,
         };
         read_u32(bytes, offset as u32)
-    }
-
-    fn read_vram_code(mem: &crate::memory::Memory, offset: usize, thumb: bool) -> u32 {
-        let offset = (offset & 0x1_FFFF) as u32;
-        let index = if offset >= VRAM_SIZE {
-            offset & 0x1_7FFC
-        } else {
-            offset & 0x1_FFFC
-        };
-        if thumb {
-            u32::from(read_u16(&mem.vram, index))
-        } else {
-            read_u32(&mem.vram, index)
-        }
     }
 
     /// Make `address` the active code region. Returns the non-sequential and
@@ -532,7 +521,8 @@ impl System {
             3 => IWRAM_SIZE - 1,
             5 => PALETTE_SIZE - 1,
             6 if address & 0x1_0000 != 0 => {
-                cpu.active_offset = 0x8000;
+                // mGBA 26b7884 memory.c indexes VRAM in u16s; our offset is bytes.
+                cpu.active_offset = 0x1_0000;
                 0x7FFF
             }
             6 => 0xFFFF,

@@ -675,7 +675,10 @@ fn block_transfer(
 ) {
     let writeback_bit = opcode & 0x0020_0000 != 0;
     let loads_pc = block.load && (list & (1 << PC) != 0 || list == 0);
-    let user_bank = opcode & 0x0040_0000 != 0 && !loads_pc;
+    // A plain LDM to PC can return from a subroutine inside an IRQ.
+    // Only LDM^ with PC restores the interrupted context (mGBA 26b7884, isa-arm.c).
+    let s_bit = opcode & 0x0040_0000 != 0;
+    let user_bank = s_bit && !loads_pc;
     let mode = cpu.privilege_mode();
     if user_bank {
         cpu.set_privilege_mode(MODE_SYSTEM);
@@ -686,7 +689,7 @@ fn block_transfer(
     }
     if user_bank {
         cpu.set_privilege_mode(mode);
-    } else if loads_pc && !matches!(mode, MODE_SYSTEM | MODE_USER) {
+    } else if s_bit && loads_pc && !matches!(mode, MODE_SYSTEM | MODE_USER) {
         cpu.restore_spsr(sys);
     }
     if loads_pc {
@@ -875,6 +878,25 @@ mod tests {
                 (cpu.r[1], sys.read32(&cpu, data), cpu.cycles),
                 (loaded, stored, 4)
             );
+        }
+    }
+
+    #[test]
+    fn popping_pc_in_irq_mode_only_returns_from_exception_with_s_bit() {
+        use crate::arm::MODE_IRQ;
+        for (opcode, expected_mode) in [(0xe8bd_8000, MODE_IRQ), (0xe8fd_8000, MODE_SYSTEM)] {
+            let mut sys = System::new(vec![]);
+            let mut cpu = instruction(&mut sys, opcode);
+            cpu.cpsr = MODE_IRQ;
+            cpu.read_cpsr(&mut sys);
+            cpu.spsr = MODE_SYSTEM;
+            cpu.r[13] = CODE + 0x100;
+            sys.write32(&mut cpu, CODE + 0x100, CODE + 0x200);
+            step(&mut cpu, &mut sys);
+            assert_eq!(cpu.r[PC], CODE + 0x204);
+            assert_eq!(cpu.privilege_mode(), expected_mode);
+            cpu.set_privilege_mode(MODE_IRQ);
+            assert_eq!(cpu.r[13], CODE + 0x104);
         }
     }
 

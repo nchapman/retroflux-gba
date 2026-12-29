@@ -96,7 +96,7 @@ pub struct System {
     pub(crate) options_updated: bool,
     /// Program counter when the DMA in flight began, for open-bus reads.
     pub dma_pc: u32,
-    /// Program counter of the last instruction begun.
+    /// Scratch PC for DMA arbitration. Keep zero outside callbacks for v4 states.
     pub cpu_pc: u32,
     /// True while a DMA element is being moved.
     pub performing_dma: bool,
@@ -172,7 +172,9 @@ impl System {
     /// the CPU's run at its first element.
     pub fn dma_write_control(&mut self, channel: usize, control: u16, cpu: &mut Cpu) -> u16 {
         let mut dma = self.dma;
+        self.cpu_pc = cpu.r[15];
         let stored = dma.write_control(channel, control, self, cpu.cycles);
+        self.cpu_pc = 0;
         if let Some(first) = dma.first_element(self) {
             cpu.next_event = cpu.next_event.min(first);
         }
@@ -183,7 +185,9 @@ impl System {
     /// Fire the pending DMA element event.
     pub fn dma_service(&mut self, cpu: &mut Cpu, late: i64) {
         let mut dma = self.dma;
+        self.cpu_pc = cpu.r[15];
         dma.service(cpu, self, late);
+        self.cpu_pc = 0;
         self.dma = dma;
     }
 
@@ -269,13 +273,50 @@ pub struct Gba {
     pub cpu: Cpu,
     /// Memory, peripherals and the clock.
     pub sys: System,
+    // Immutable download, distinct from both cartridge space and live EWRAM.
+    pub(crate) download: Vec<u8>,
+}
+
+// mGBA 26b7884, GBAIsMB: small downloads share the cartridge header.
+// Prefer an explicit second entry branch, then look for relocation literals
+// in the startup code when that slot is empty or ambiguous.
+fn is_multiboot(image: &[u8]) -> bool {
+    if !(0xc4..=crate::memory::EWRAM_SIZE).contains(&image.len())
+        || image[3] != 0xea
+        || image[0xb2] != 0x96
+    {
+        return false;
+    }
+    let entry = u32::from_le_bytes(image[0xc0..0xc4].try_into().unwrap());
+    if entry >> 24 == 0xea {
+        match entry & 0xffffff {
+            0 | 7 | 0x800000.. => return false,
+            6 => {}
+            _ => return true,
+        }
+    }
+    let mut ram = false;
+    let mut cart = 0;
+    for word in image[0xc4..].as_chunks::<4>().0.iter().take(128) {
+        match u32::from_le_bytes(*word) {
+            0x0200_0000..=0x0201_ffff => ram = true,
+            0x0800_0000..=0x0801_ffff => cart += 1,
+            _ => {}
+        }
+    }
+    ram && cart < 2
 }
 
 impl Gba {
-    /// A machine at the firmware hand-off for a cartridge image (none when
-    /// the image is empty).
-    pub fn new(rom: Vec<u8>) -> Self {
+    /// Start a cartridge or Multiboot download at the firmware hand-off.
+    pub fn new(mut rom: Vec<u8>) -> Self {
+        let download = if is_multiboot(&rom) {
+            std::mem::take(&mut rom)
+        } else {
+            Vec::new()
+        };
         let mut gba = Self {
+            download,
             cpu: Cpu::new(),
             sys: System::new(rom),
         };
@@ -285,8 +326,7 @@ impl Gba {
         gba
     }
 
-    /// Reset to the firmware hand-off: the cartridge entry point with the
-    /// firmware's state at the end of its boot sequence.
+    /// Reset to the firmware hand-off, repeating any Multiboot transfer.
     pub fn reset(&mut self) {
         let rom = std::mem::take(&mut self.sys.mem.rom);
         self.cpu = Cpu::new();
@@ -305,6 +345,19 @@ impl Gba {
             rtc.reset();
         }
         self.sys = sys;
+        if !self.download.is_empty() {
+            // mGBA 26b7884 force-skips the firmware for downloads. No reset
+            // instructions have set LR, raised carry or advanced the clock.
+            self.sys.mem.ewram[..self.download.len()].copy_from_slice(&self.download);
+            let entry = if self.sys.mem.ewram[0xc0..0xc4] == [0; 4] {
+                0x0200_0000
+            } else {
+                0x0200_00c0
+            };
+            self.cpu.cpsr = arm::MODE_SYSTEM;
+            self.cpu.jump(&mut self.sys, entry);
+            return;
+        }
         let entry = if self.sys.mem.rom_len() >= 0xC4 {
             BASE_CART
         } else {
@@ -312,6 +365,11 @@ impl Gba {
         };
         self.cpu.r[arm::LR] = entry;
         self.cpu.jump(&mut self.sys, entry);
+        if entry == BASE_CART {
+            // mGBA 26b7884 hle-bios.s resetBase: the cartridge branch
+            // leaves the speculative LDR r1, [lr] on the protected BIOS bus.
+            self.sys.bios_prefetch = 0xe59e_1000;
+        }
         // The no-BIOS handoff precedes the first instruction, but the
         // free-running DAC already counts these startup cycles.
         self.cpu.cycles = 28;
@@ -386,10 +444,14 @@ impl Gba {
         while let Some((event, late)) = self.sys.timeline.pop_due() {
             self.handle_event(event, late);
         }
+        self.sys.cpu_pc = 0;
         self.sys.timeline.next(0).unwrap_or(i64::MAX)
     }
 
     fn handle_event(&mut self, event: Event, late: i64) {
+        // mGBA 26b7884 GBADMAUpdate captures the pipeline PC whenever it
+        // schedules a beat, including video and timer-triggered requests.
+        self.sys.cpu_pc = self.cpu.r[15];
         #[cfg(feature = "profile")]
         crate::profile::add(crate::profile::Counter::Events, 1);
         match event {
@@ -451,6 +513,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn multiboot_with_empty_second_entry_starts_at_the_image_base() {
+        let mut image = vec![0; 512];
+        image[..4].copy_from_slice(&0xea00_0036u32.to_le_bytes()); // b 0x020000e0
+        image[0xb2] = 0x96;
+        let program = [
+            0xe3a0_1301u32, // mov r1, #0x04000000
+            0xe3a0_2502,    // mov r2, #0x00800000
+            0xe581_2100,    // str r2, [r1, #0x100] (start timer 0)
+            0xeaff_fffe,    // b .
+            0x0200_00e0,    // relocation literal
+        ];
+        for (slot, word) in image[0xe0..].as_chunks_mut::<4>().0.iter_mut().zip(program) {
+            slot.copy_from_slice(&word.to_le_bytes());
+        }
+        let mut gba = Gba::new(image);
+        for _ in 0..2 {
+            assert_eq!(gba.cpu.prefetch[0], 0xea00_0036);
+            gba.run_frame();
+            assert_eq!(gba.sys.timers.timer[0].last_event, 30);
+            assert_eq!(gba.cpu.r[arm::LR], 0);
+            assert_eq!(gba.cpu.cpsr, arm::MODE_SYSTEM);
+            gba.sys.mem.ewram[0xc0] = 1;
+            gba.reset();
+        }
+    }
+
+    #[test]
+    fn multiboot_reloads_the_download_into_work_ram_on_reset() {
+        let mut image = vec![0; 512];
+        image[3] = 0xea;
+        image[0xb2] = 0x96;
+        image[0xc0..0xc4].copy_from_slice(&0xea00_0008u32.to_le_bytes());
+        let mut gba = Gba::new(image.clone());
+        for _ in 0..2 {
+            assert_eq!(&gba.sys.mem.ewram[..image.len()], image);
+            assert!(gba.sys.mem.rom.is_empty());
+            assert_eq!(gba.cpu.prefetch[0], 0xea00_0008);
+            assert_eq!(gba.cpu.r[arm::LR], 0);
+            assert_eq!(gba.cpu.cpsr, arm::MODE_SYSTEM);
+            assert_eq!(gba.cpu.cycles, 0);
+            gba.sys.mem.ewram.fill(0xff);
+            gba.reset();
+        }
+    }
+
+    #[test]
     fn bios_byte_stores_can_mask_interrupts_and_halt() {
         let mut gba = Gba::new(vec![0; 512]);
         gba.cpu.jump(&mut gba.sys, 0x1f0);
@@ -482,6 +590,26 @@ mod tests {
         gba.sys.timeline.advance(32768);
         gba.fire_due();
         assert_eq!(gba.sys.audio.available(), 64);
+    }
+
+    #[test]
+    fn first_unmapped_read_after_dma_sees_the_transfer_not_the_prefetch() {
+        let mut gba = Gba::new(vec![0; 512]);
+        gba.cpu.cycles = 0;
+        gba.sys.mem.iwram[..4].copy_from_slice(&0x5678_1234u32.to_le_bytes());
+        gba.sys.write32(&mut gba.cpu, 0x0400_00D4, 0x0300_0000);
+        gba.sys.write32(&mut gba.cpu, 0x0400_00D8, 0x0300_0010);
+        gba.sys.write32(&mut gba.cpu, 0x0400_00DC, 0x8000_0002);
+        gba.cpu.r[15] += 4;
+        for _ in 0..3 {
+            let delay = gba.sys.timeline.until(Event::Dma, 0).unwrap();
+            gba.sys.timeline.advance(delay);
+            gba.fire_due();
+        }
+        gba.cpu.r[15] += 4;
+        assert_eq!(io::load_bad(&gba.sys, &gba.cpu), 0x5678_5678);
+        gba.cpu.r[15] += 4;
+        assert_eq!(io::load_bad(&gba.sys, &gba.cpu), gba.cpu.prefetch[1]);
     }
 
     #[test]
