@@ -135,6 +135,7 @@ fn dispatch<const FOLD: bool>(
             if link {
                 cpu.r[LR] = cpu.r[PC].wrapping_sub(4);
             }
+            profile_detail!(RefillBranch);
             *cycles += cpu.refill(sys, target);
             // Publish the full charge before probing the next iteration.
             cpu.cycles += std::mem::take(cycles);
@@ -382,6 +383,7 @@ fn arithmetic<const FLAGS: bool>(
     if !FLAGS || !matches!(kind, 0x8..=0xB) {
         cpu.r[rd] = result.value;
         if rd == PC {
+            profile_detail!(RefillData);
             *cycles += cpu.write_pc(sys, result.value);
         }
     }
@@ -560,6 +562,7 @@ fn transfer_offset<const MODE3: bool>(cpu: &Cpu, opcode: u32) -> u32 {
 fn writeback(cpu: &mut Cpu, sys: &mut System, rn: usize, indexed: u32, cycles: &mut i64) {
     cpu.r[rn] = indexed;
     if rn == PC {
+        profile_detail!(RefillTransfer);
         *cycles += cpu.write_pc(sys, indexed);
     }
 }
@@ -608,6 +611,7 @@ fn single_transfer<const MODE3: bool>(
         cpu.r[rd] = value;
         *cycles += region_adjust(sys, cpu);
         if rd == PC {
+            profile_detail!(RefillTransfer);
             *cycles += cpu.write_pc(sys, value);
         }
     } else {
@@ -656,6 +660,7 @@ fn swap(
 /// Branch and exchange: bit 0 of the target selects Thumb.
 pub fn bx(cpu: &mut Cpu, sys: &mut System, target: u32) -> i64 {
     cpu.set_execution_mode(target & 1 != 0);
+    profile_detail!(RefillExchange);
     cpu.write_pc(sys, target & !1)
 }
 
@@ -685,6 +690,7 @@ fn block_transfer(
         cpu.restore_spsr(sys);
     }
     if loads_pc {
+        profile_detail!(RefillTransfer);
         *cycles += cpu.write_pc(sys, cpu.r[PC]);
     }
     *cycles += region_adjust(sys, cpu);

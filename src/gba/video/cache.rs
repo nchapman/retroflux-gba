@@ -74,6 +74,14 @@ impl RowCache {
             || self.snapshot[0x10000..vram] != mem.vram[0x10000..]
             || self.snapshot[vram..vram + 512] != mem.palette[..512]
         {
+            #[cfg(feature = "profile-detail")]
+            if !self.valid {
+                profile_detail!(SnapshotReset);
+            } else if bg_changed {
+                profile_detail!(BackgroundChanged);
+            } else {
+                profile_detail!(OtherChanged);
+            }
             self.rows.fill(None);
             self.snapshot.clear();
             self.snapshot.extend_from_slice(&mem.vram);
@@ -83,6 +91,7 @@ impl RowCache {
         } else if self.snapshot[palette..] != mem.oam
             || self.snapshot[vram + 512..palette] != mem.palette[512..]
         {
+            profile_detail!(ObjectsChanged);
             // In 4bpp mode a sprite can reference only its own 16-color bank.
             let old_banks = self.snapshot[vram + 512..palette].as_chunks::<32>().0;
             let new_banks = mem.palette[512..].as_chunks::<32>().0;
@@ -131,11 +140,18 @@ impl RowCache {
 
     pub(super) fn hit(&mut self, y: usize, key: RowKey) -> bool {
         if !self.valid {
+            profile_detail!(RowInvalid);
             return false;
         }
         let row = &mut self.rows[y];
         if *row == Some(key) {
             return true;
+        }
+        #[cfg(feature = "profile-detail")]
+        if row.is_some() {
+            profile_detail!(RowKey);
+        } else {
+            profile_detail!(RowEmpty);
         }
         *row = Some(key);
         false
@@ -148,6 +164,31 @@ mod tests {
         System, WIDTH,
         video::{Video, color565},
     };
+
+    #[cfg(feature = "profile-detail")]
+    #[test]
+    fn distinguish_memory_flushes_from_row_key_changes_and_renderer_paths() {
+        let mut sys = System::new(Vec::new());
+        let mut video = Video::new();
+        let (_, counts) = crate::profile::capture(|| {
+            for (mode, byte) in [(0, 0), (0, 0), (3, 0), (3, 1)] {
+                video.renderer.finish_frame();
+                sys.mem.vram[0] = byte;
+                sys.set_reg(0, video.renderer.write_register(0, mode));
+                video.vcount = 0;
+                video.draw_scanline(&sys.display_memory());
+            }
+        });
+        let counts: std::collections::BTreeMap<_, _> = counts.collect();
+        assert_eq!(counts["dist.ppu.row.cache_hit"], 1);
+        assert_eq!(counts["dist.ppu.row.compose"], 3);
+        assert_eq!(counts["dist.ppu.invalidate.snapshot"], 1);
+        assert_eq!(counts["dist.ppu.invalidate.background_vram"], 1);
+        assert_eq!(counts["dist.ppu.miss.empty"], 2);
+        assert_eq!(counts["dist.ppu.miss.changed_key"], 1);
+        assert_eq!(counts["dist.ppu.composition.indexed"], 1);
+        assert_eq!(counts["dist.ppu.composition.scalar"], 2);
+    }
 
     #[test]
     fn repeated_scanlines_advance_affine_state_and_respect_later_writes() {

@@ -1,6 +1,14 @@
 //! Native SDK adapter for the Game Boy Advance.
 #![forbid(unsafe_code)]
 
+// Keep reason hooks (including their arguments) out of normal and summary builds.
+macro_rules! profile_detail {
+    ($counter:ident) => {
+        #[cfg(feature = "profile-detail")]
+        crate::profile::reason(crate::profile::Reason::$counter);
+    };
+}
+
 pub mod arm;
 pub mod gba;
 mod memory;

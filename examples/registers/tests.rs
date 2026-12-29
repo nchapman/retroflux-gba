@@ -31,8 +31,8 @@ fn fixture(dir: &Path) -> Value {
         "suite":"gba", "group":"acceptance", "mode":"gba", "id":case["id"],
         "content":content, "zip_member":null, "content_id":blake3::Hash::from(id).to_string(),
         "recording":recording,"encoding":movie.encoding(),
-        "recording_checksum":blake3::Hash::from(movie.checksum).to_string(),
-        "frames":movie.frames, "candidate_options":[], "reference_options":{}
+        "recording_checksum":blake3::Hash::from(movie.checksum()).to_string(),
+        "frames":movie.frames(), "candidate_options":[], "reference_options":{}
     })).collect();
     json!({"schema":"retroflux.workload.v1","project":PROJECT,"cases":cases})
 }

@@ -140,6 +140,7 @@ fn dispatch<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, word: u16, cycles
         }
         AlreadyIssued("1101 ............") => unreachable!("conditional prefix handled by issue"),
         Branch("11100 offset:s11") => {
+            profile_detail!(RefillBranch);
             *cycles += cpu.write_pc(sys, cpu.r[PC].wrapping_add(offset << 1));
             // A backward jump may land on a literal load or a branch trampoline.
             if FOLD && (offset as i32) < 0 && matches!(cpu.prefetch[0] >> 11, 9 | 28) {
@@ -152,6 +153,7 @@ fn dispatch<const FOLD: bool>(cpu: &mut Cpu, sys: &mut System, word: u16, cycles
         BlSuffix("11111 offset:u11") => {
             let target = cpu.r[LR].wrapping_add(offset << 1);
             cpu.r[LR] = cpu.r[PC].wrapping_sub(1);
+            profile_detail!(RefillBranch);
             *cycles += cpu.write_pc(sys, target);
         }
     }
@@ -275,6 +277,7 @@ fn high_register(cpu: &mut Cpu, sys: &mut System, word: u16, cycles: &mut i64) {
         Add("...... 00 . rm:r4 ...") => {
             cpu.r[rd] = cpu.r[rd].wrapping_add(cpu.r[rm]);
             if rd == PC {
+                profile_detail!(RefillData);
                 *cycles += cpu.write_pc(sys, cpu.r[PC]);
             }
         }
@@ -284,6 +287,7 @@ fn high_register(cpu: &mut Cpu, sys: &mut System, word: u16, cycles: &mut i64) {
         Mov("...... 10 . rm:r4 ...") => {
             cpu.r[rd] = cpu.r[rm];
             if rd == PC {
+                profile_detail!(RefillData);
                 *cycles += cpu.write_pc(sys, cpu.r[PC]);
             }
         }
@@ -377,6 +381,7 @@ fn push_pop(cpu: &mut Cpu, sys: &mut System, list: u16, mode: Block, cycles: &mu
     cpu.r[SP] = end;
     *cycles += region_adjust(sys, cpu);
     if mode == Block::POP && list & 1 << PC != 0 {
+        profile_detail!(RefillTransfer);
         *cycles += cpu.write_pc(sys, cpu.r[PC]);
     }
 }
@@ -393,6 +398,7 @@ fn block_transfer(
     *cycles += region_adjust(sys, cpu);
     if mode.load && list == 0 {
         // The empty-list load transfers PC, not a low register.
+        profile_detail!(RefillTransfer);
         *cycles += cpu.write_pc(sys, cpu.r[PC]);
     } else if !mode.load || list & (1 << rb) == 0 {
         cpu.r[rb] = end;
@@ -414,6 +420,7 @@ fn taken_branch<const FOLD: bool>(
         && (8..=13).contains(&cpu.active_region))
     .then(|| ram_poll(cpu, sys, target))
     .flatten();
+    profile_detail!(RefillBranch);
     cpu.cycles += cycles + cpu.refill(sys, target);
     cpu.poll = poll;
     // Probe loads and calls in equality waits or short loops (e.g. load,

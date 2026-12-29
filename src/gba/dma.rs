@@ -327,24 +327,36 @@ fn element_wait(sys: &System, region: usize, width: u32, first: bool) -> i64 {
 /// take the normal path, as do all transfers with competing DMA channels.
 pub(super) fn video_burst(sys: &mut System) -> bool {
     let Some(index) = sys.dma.active else {
+        profile_detail!(DmaInactive);
         return false;
     };
     let ch = sys.dma.channel[index];
+    // Attribute only the first failed guard, not every ineligible condition.
     if !sys.cpu_blocked
         || ch.next_count < 3
         || ch.next_count >= ch.count
         || ch.reg & REG_ENABLE == 0
-        || src_control(ch.reg) != 0
-        || dest_control(ch.reg) != 0
-        || ch.when != sys.timeline.now()
-        || sys.dma.channel.iter().filter(|c| c.next_count != 0).count() != 1
     {
+        profile_detail!(DmaBoundary);
+        return false;
+    }
+    if src_control(ch.reg) != 0 || dest_control(ch.reg) != 0 {
+        profile_detail!(DmaControl);
+        return false;
+    }
+    if ch.when != sys.timeline.now() {
+        profile_detail!(DmaTiming);
+        return false;
+    }
+    if sys.dma.channel.iter().filter(|c| c.next_count != 0).count() != 1 {
+        profile_detail!(DmaCompetition);
         return false;
     }
     let source = ch.next_source;
     let dest = ch.next_dest;
     let width = width(ch.reg);
     if (source | dest) & (width - 1) != 0 || !matches!(dest >> 24, 5..=7) {
+        profile_detail!(DmaAddress);
         return false;
     }
     let cycles = 2
@@ -354,11 +366,13 @@ pub(super) fn video_burst(sys: &mut System) -> bool {
     // must precede the deadline, not the release of the bus.
     let until = sys.timeline.next(0).unwrap_or(i64::MAX);
     if until <= cycles {
+        profile_detail!(DmaDeadline);
         return false;
     }
     let count = i64::from(ch.next_count - 1).min(1 + (until - 1) / cycles);
     let bytes = count as u32 * width;
     let Some(data) = sys.copy_to_video(source, dest, bytes) else {
+        profile_detail!(DmaSpan);
         return false;
     };
     let value = if width == 4 {
@@ -545,6 +559,25 @@ mod tests {
         assert_eq!(counts["dist.dma.element.video_burst"], 6);
         assert_eq!(counts["dist.dma.element.scalar"], 1);
         assert_eq!(counts["dma.bytes"], 28);
+    }
+
+    #[cfg(feature = "profile-detail")]
+    #[test]
+    fn rejected_bursts_report_only_the_first_failed_guard() {
+        for (source, dest, control, expected) in [
+            (0x0300_0000, 0x0400_00a0, 2 << 7, "address_control"),
+            (0x0300_0000, 0x0400_00a0, 0, "address"),
+            (0x0300_7ff8, 0x0600_0000, 0, "span"),
+        ] {
+            let mut gba = pending_copy(source, dest, control);
+            let (burst, counts) = crate::profile::capture(|| video_burst(&mut gba.sys));
+            assert!(!burst);
+            let nonzero: Vec<_> = counts.filter(|(_, n)| *n != 0).collect();
+            assert_eq!(
+                nonzero,
+                [(format!("dist.dma.reject.{expected}").as_str(), 1)]
+            );
+        }
     }
 
     #[test]

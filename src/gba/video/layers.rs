@@ -527,8 +527,10 @@ impl Renderer {
             _ => false,
         };
         if indexed {
+            profile_detail!(RowIndexed);
             self.compose_indexed(sys, y, mode, translucent);
         } else {
+            profile_detail!(RowScalar);
             self.compose_pixels(sys, y, mode);
         }
     }

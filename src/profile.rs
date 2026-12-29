@@ -5,14 +5,15 @@ use crate::arm::{a32, t16};
 use std::cell::RefCell;
 
 macro_rules! counters {
-    ($($counter:ident => $name:literal),+ $(,)?) => {
+    ($kind:ident, $names:ident, $($counter:ident => $name:literal),+ $(,)?) => {
         #[derive(Clone, Copy)]
-        pub(crate) enum Counter { $($counter),+ }
-        const NAMES: &[&str] = &[$($name),+];
+        pub(crate) enum $kind { $($counter),+ }
+        const $names: &[&str] = &[$($name),+];
     };
 }
 
 counters! {
+    Counter, NAMES,
     ArmDispatch => "cpu.arm.dispatch",
     ArmConditionFailed => "cpu.arm.condition_failed",
     ArmIwram => "cpu.arm.iwram_dispatch",
@@ -35,6 +36,34 @@ counters! {
     Events => "scheduler.callbacks",
 }
 
+#[cfg(feature = "profile-detail")]
+counters! {
+    Reason, REASONS,
+    RefillBranch => "dist.cpu.refill.branch",
+    RefillExchange => "dist.cpu.refill.exchange",
+    RefillData => "dist.cpu.refill.data",
+    RefillTransfer => "dist.cpu.refill.transfer",
+    RefillException => "dist.cpu.refill.exception",
+    RefillJump => "dist.cpu.refill.jump",
+    SnapshotReset => "dist.ppu.invalidate.snapshot",
+    BackgroundChanged => "dist.ppu.invalidate.background_vram",
+    OtherChanged => "dist.ppu.invalidate.other_vram_or_bg_palette",
+    ObjectsChanged => "dist.ppu.invalidate.objects",
+    RowInvalid => "dist.ppu.miss.invalid_snapshot",
+    RowEmpty => "dist.ppu.miss.empty",
+    RowKey => "dist.ppu.miss.changed_key",
+    RowIndexed => "dist.ppu.composition.indexed",
+    RowScalar => "dist.ppu.composition.scalar",
+    DmaInactive => "dist.dma.reject.inactive",
+    DmaBoundary => "dist.dma.reject.boundary",
+    DmaControl => "dist.dma.reject.address_control",
+    DmaTiming => "dist.dma.reject.timing",
+    DmaCompetition => "dist.dma.reject.competition",
+    DmaAddress => "dist.dma.reject.address",
+    DmaDeadline => "dist.dma.reject.deadline",
+    DmaSpan => "dist.dma.reject.span",
+}
+
 #[cfg(feature = "profile-arm")]
 mod detail;
 
@@ -45,6 +74,8 @@ pub(crate) use detail::{alu, operand};
 struct Counts {
     #[cfg(feature = "profile-arm")]
     detail: detail::Counts,
+    #[cfg(feature = "profile-detail")]
+    reasons: [u64; REASONS.len()],
     basic: [u64; NAMES.len()],
     arm: [u64; a32::FAMILIES.len()],
     issue: [u64; t16::ISSUE.len()],
@@ -74,6 +105,15 @@ pub fn capture<T>(run: impl FnOnce() -> T) -> (T, impl Iterator<Item = (&'static
     let _reset = Reset;
     let result = run();
     let counts = ACTIVE.take().expect("frame profile capture active");
+    #[cfg(feature = "profile-detail")]
+    let paths = {
+        let fast = counts.basic[Counter::ArmIwram as usize];
+        let fallback = counts.basic[Counter::ArmDispatch as usize] - fast;
+        [
+            ("dist.cpu.arm.path.iwram", fast),
+            ("dist.cpu.arm.path.fallback", fallback),
+        ]
+    };
     let series = NAMES
         .iter()
         .copied()
@@ -83,6 +123,10 @@ pub fn capture<T>(run: impl FnOnce() -> T) -> (T, impl Iterator<Item = (&'static
         .chain(t16::FAMILIES.into_iter().zip(counts.thumb));
     #[cfg(feature = "profile-arm")]
     let series = series.chain(counts.detail.series());
+    #[cfg(feature = "profile-detail")]
+    let series = series
+        .chain(paths)
+        .chain(REASONS.iter().copied().zip(counts.reasons));
     (result, series)
 }
 
@@ -96,6 +140,11 @@ fn record(update: impl FnOnce(&mut Counts)) {
 
 pub(crate) fn add(counter: Counter, amount: u64) {
     record(|counts| counts.basic[counter as usize] += amount);
+}
+
+#[cfg(feature = "profile-detail")]
+pub(crate) fn reason(reason: Reason) {
+    record(|counts| counts.reasons[reason as usize] += 1);
 }
 
 pub(crate) fn arm_family(index: usize) {
@@ -157,6 +206,8 @@ mod tests {
         let expected = NAMES.len() + a32::FAMILIES.len() + t16::ISSUE.len() + t16::FAMILIES.len();
         #[cfg(feature = "profile-arm")]
         let expected = expected + 16 + 5 + 2;
+        #[cfg(feature = "profile-detail")]
+        let expected = expected + 2 + REASONS.len();
         assert_eq!(empty.len(), expected);
         assert!(empty.values().all(|&n| n == 0));
     }

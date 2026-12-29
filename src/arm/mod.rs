@@ -259,6 +259,7 @@ impl Cpu {
 
     /// Reset the pipeline at `address` after a reset or firmware hand-off.
     pub fn jump(&mut self, sys: &mut System, address: u32) {
+        profile_detail!(RefillJump);
         self.write_pc(sys, address);
     }
 
@@ -275,6 +276,7 @@ impl Cpu {
         self.cpsr = (self.cpsr & !PSR_MODE) | mode;
         self.r[LR] = link;
         self.set_execution_mode(false);
+        profile_detail!(RefillException);
         self.cycles += self.write_pc(sys, vector);
         self.spsr = cpsr;
         self.cpsr |= PSR_I;

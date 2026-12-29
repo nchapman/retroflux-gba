@@ -1,4 +1,4 @@
-//! Native SDK throughput, not a hardware correctness test. See tools/bench_compare.py.
+//! Native SDK throughput, not a hardware correctness test. See `mise run bench:compare`.
 use native_retroflux_gba::Core;
 use retroflux_sdk::{Content, CoreError};
 use retroflux_test_host::{
@@ -149,6 +149,29 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "profile-detail")]
+    #[test]
+    fn iwram_probe_transitions_from_fallback_to_fast_dispatch() {
+        use native_retroflux_gba::{gba::Gba, profile::capture};
+
+        let [_, _, (_, rom)] = probes();
+        let mut gba = Gba::new(rom);
+        for startup in [true, false] {
+            let (_, counts) = capture(|| gba.run_frame());
+            let counts: std::collections::BTreeMap<_, _> = counts.collect();
+            let fast = counts["dist.cpu.arm.path.iwram"];
+            let fallback = counts["dist.cpu.arm.path.fallback"];
+            assert!(fast > 0);
+            assert_eq!(fallback > 0, startup);
+            assert_eq!(fast + fallback, counts["cpu.arm.dispatch"]);
+            assert_eq!(counts["dist.cpu.refill.exchange"], u64::from(startup));
+            assert_eq!(
+                counts["cpu.pipeline_refills"],
+                counts["dist.cpu.refill.branch"] + u64::from(startup)
+            );
+        }
+    }
+
     #[test]
     fn filtered_replay_uses_verified_inputs_and_public_name() {
         let temp = tempfile::tempdir().unwrap();
@@ -167,7 +190,7 @@ mod tests {
             "group":"acceptance", "suite":"gba", "id":"first", "mode":"gba", "frames":1,
             "candidate_options":[], "reference_options":{}, "content":content, "zip_member":null,
             "content_id":blake3::Hash::from(id).to_string(), "recording":recording,
-            "recording_checksum":blake3::Hash::from(movie.checksum).to_string(), "encoding":movie.encoding()
+            "recording_checksum":blake3::Hash::from(movie.checksum()).to_string(), "encoding":movie.encoding()
         }]});
         let routes = selection(data.to_string().as_bytes()).unwrap();
         let result = replay(&routes[0]).unwrap();

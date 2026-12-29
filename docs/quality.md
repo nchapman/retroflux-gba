@@ -153,12 +153,13 @@ mise run bench:compare -- HEAD --pairs 4
 ```
 
 This executes both revisions. Use Python 3, Git and tar on an idle machine.
-The [driver](../tools/bench_compare.py) builds the same self-contained
+Lab’s `bench-compare` builds the same self-contained
 [example](../examples/bench.rs) against the selected commit and worktree
 in separate release directories. Both SDK pins must support the shared
 benchmark and workload APIs. It alternates order and reports the median
 paired change (negative is faster), percentiles and slowest 60-step window.
-Use `--json` for machine-readable comparisons.
+Use `--json` for machine-readable comparisons or `--weighted` for total time
+per frame across the selection. This harness does not implement `--windows`.
 
 `cargo run --locked --release --example bench` runs the ARM mode 3 pixel
 stream, Thumb keypad loop and ARM IWRAM loop, each with 30 warmup and 600
@@ -189,58 +190,82 @@ a reference use `bench:suite` separately.
 
 ## Profile native frame work
 
-Use Python 3.10 or later and the existing trusted
-[frozen gameplay inputs](../suites/gameplay/README.md). For example, capture
-120 frames starting at frame 1501 of Sonic Advance:
+Use Python 3.10 or later, Git, tar and the trusted
+[frozen gameplay inputs](../suites/gameplay/README.md). The mise tasks run
+Lab’s `profile capture` with the GBA example’s positional window protocol and
+[drilldowns](../tools/profile-drilldowns.json). Leave `RETROFLUX_LAB` unset
+for the pinned Lab. For example, measure 120 frames starting at frame 1501:
 
 ```sh
 mise run profile -- --case sonic-advance --first 1501 --frames 120 \
-    --output target/profiles/sonic/capture.json
+    --output target/profiles/sonic
+mise run lab -- profile explain --input target/profiles/sonic/capture.json \
+    --counter cpu.thumb.dispatch
 ```
 
-Select `dist.cpu.arm.family.Data` in Lab to find the `arm-detail` recipe.
-Run it on a bounded window; it adds 23 series to the counter build, not
-to the release timing build. The normal capture omits these groups rather
-than reporting zero events. For example:
+`--output` now names a **new directory**, not a JSON file. Lab writes
+`capture.json`, `report.json`, `report.md` and `index.html` there. Without
+`--output` Lab chooses a directory under `target/profiles`. Keep captures
+and reports private. Omit `--case` for the acceptance suite, or use `--fast`
+for the fast subset. Windows are one-based, default to the entire recording
+and must fit every selected case. Use `--trials` to change the default three
+timing runs. Shorten the interval or select fewer routes if a capture exceeds
+Lab’s 32 MiB limit.
+
+Lab exports verified inputs once. The example rechecks each workload and runs
+native SDK steps with counting sinks in a normal release build. Timing excludes
+loading, decoding, pre-roll and hashing. A separate `profile` release build
+counts guest work step by step after the same pre-roll. Each timing and counter
+pass independently verifies the **whole** recording on a fresh machine using
+`bench::replay_digest`. Lab requires identical digests. This is not a reference
+comparison, recording generator or parity gate.
+
+### Sample or compare a window
 
 ```sh
-mise run profile -- --arm-detail --first 1201 --frames 480 --trials 1 \
-    --output target/profiles/alu/capture.json
-mise run lab -- profile breakdown --input target/profiles/alu/capture.json \
+mise run profile -- --case sonic-advance --first 1501 --frames 120 \
+    --sample --repeat 30 --output target/profiles/sonic-stacks
+mise run profile:compare -- --base HEAD --case sonic-advance --first 1501 \
+    --frames 120 --trials 8 --output target/profiles/sonic-pair
+```
+
+`--sample` needs one `--case` and permission to attach macOS `sample` or Linux
+`perf`. The separate symbol build starts fresh for each repeat. Lab keeps
+only stacks rooted at `profile_window`, after pre-roll and without digest
+verification. Increase `--repeat` for short windows. These samples describe
+host work across the selected window, not individual frame timings.
+
+`profile:compare` is `profile -- --compare` with the same GBA settings. It
+executes **both** the trusted base commit and worktree with the current example
+and their own compatible lockfiles. Lab alternates AB/BA on identical inputs,
+checks full replay digests across revisions and runs `profile compare` on
+`base.json` and `capture.json`. Inspect the per-route changes in the report;
+negative is faster. Use at least six pairs for a verdict (default eight).
+Counters and optional stacks come from the candidate only. Don’t run other
+builds in `target/profile-build` or change inputs during a capture.
+
+### Follow a counter lead
+
+For the `arm-detail` recipe, replace the old `--arm-detail` flag with
+`--counter-feature profile-arm`. This adds 23 ALU, operand and flag series.
+The `profile-detail` recipe includes these and adds ARM paths, refill reasons,
+row misses, invalidations, renderer paths and rejected bursts. Neither changes
+the timing build. Start with a bounded capture:
+
+```sh
+mise run profile -- --counter-feature profile-detail --first 1201 --frames 480 \
+    --trials 1 --output target/profiles/detail
+mise run lab -- profile contrast --input target/profiles/detail/capture.json \
+    --counter dist.ppu.row.compose --counter cpu.arm.dispatch \
+    --counter cpu.thumb.dispatch --frames 120 --tolerance-pct 10
+mise run lab -- profile breakdown --input target/profiles/detail/capture.json \
     --counter dist.cpu.arm.operand.plain
 ```
 
-Omit `--case` to profile the acceptance suite, or use `--fast` for the fast
-subset. By default the window starts at step 1 and continues to each recording's
-end. A specified window must fit every selected route. Use `--trials` to
-choose the number of timing runs (default 3). The task refuses to replace a
-capture or exceed Lab's 32 MiB capture limit. Captures identify routes and
-inputs; keep them private and use only trusted, immutable workload files.
-
-The task reuses Lab's verified workload export and the SDK workload loader. It
-runs timed native SDK steps with counting sinks in a normal release build.
-Loading, input decoding, pre-roll and hashing are not timed. The `profile`
-feature is off by default; its hooks and storage are absent from ordinary
-builds. A separate release build counts one step at a time after the same
-pre-roll. After each pass, `bench::replay_digest` verifies the whole recording
-on a fresh machine without running another timing trial. The task requires
-identical digests across all passes. Nothing here runs a
-reference, creates a recording or changes the machine's state format. This is
-a diagnostic, not a parity or throughput gate.
-
-Use the pinned Lab to render the capture or inspect a counter. Leave
-`RETROFLUX_LAB` unset to use the project pin:
-
-```sh
-mise run lab -- profile report --input target/profiles/sonic/capture.json \
-    --output target/profiles/sonic/report.json --html target/profiles/sonic/index.html
-mise run lab -- profile breakdown --input target/profiles/sonic/capture.json \
-    --counter dist.dma.element.video_burst
-mise run lab -- profile explain --input target/profiles/sonic/capture.json \
-    --counter cpu.thumb.dispatch
-mise run lab -- profile breakdown --input target/profiles/sonic/capture.json \
-    --counter dist.cpu.thumb.family.Immediate
-```
+If a pair qualifies, compare the miss and composition distributions. More
+snapshot invalidations suggest checking memory writes; a shift toward scalar
+rows suggests checking renderer paths. Neither shows time saved. Reuse each
+reported case, first frame and length with `profile:compare` to test a change.
 
 Counter series describe executed work, not host time or guest hardware totals:
 
@@ -248,7 +273,7 @@ Counter series describe executed work, not host time or guest hardware totals:
 |---|---|
 | `cpu.arm.dispatch`, `cpu.arm.iwram_dispatch`, `cpu.thumb.dispatch` | Interpreter dispatches, including condition-failed ARM instructions and BIOS instructions. The IWRAM fast path is a subset of ARM, and Thumb's actually decoded wait-loop probe instructions count as dispatches. |
 | `cpu.arm.condition_failed`, `dist.cpu.arm.family.*` | Failed predicates skip the ARM match. The failures plus all selected family rows equal ARM dispatches, including IWRAM. |
-| `dist.cpu.arm.alu.*` | With `--arm-detail`, one operation per entry to the ARM ALU. Not all Data rows reach it: multiply, status accesses and BX do not. |
+| `dist.cpu.arm.alu.*` | With `profile-arm` or `profile-detail`, one operation per entry to the ARM ALU. Not all Data rows reach it: multiply, status accesses and BX do not. |
 | `dist.cpu.arm.operand.*` | The same ALU entries by encoded operand: unrotated literal, rotated literal, plain register (LSL #0), fixed shift including RRX, or register-specified shift even if the amount is zero. |
 | `dist.cpu.arm.flags.*` | The same ALU entries by selected flag path (set or keep), not actual changes to NZCV. These distributions are separate: they do not tell you which operation used which operand. |
 | `dist.cpu.thumb.issue.*` | Every Thumb dispatch selects `Conditional` (including undefined and SWI) or `_` (sequential). This is a prefix count, not taken branches. |
@@ -259,6 +284,17 @@ Counter series describe executed work, not host time or guest hardware totals:
 | `apu.dac_slots`, `apu.filter_commits`, `apu.fifo_dma_requests` | Mixer slots evaluated (even if the output queue is full), stereo filter commits, and timer-driven FIFO refill requests accepted by DMA. Startup may commit a pair without evaluating new slots. |
 | `dist.dma.element.*`, `dma.bytes` | One scalar or video-burst bucket per DMA element, using transfer width for bytes. No completion-only callbacks, and no extra count for the read half of the transfer. |
 | `timer.overflows`, `scheduler.callbacks` | Timer overflow handlers, including cascades, and due events dispatched by the scheduler, respectively. Cascades and bulk DMA elements are not separate scheduler callbacks. |
+
+Additional `profile-detail` distributions:
+
+| Counters | Counts per native SDK step |
+|---|---|
+| `dist.cpu.arm.path.*` | IWRAM fast path and remaining fallback dispatches, including failed predicates. Use `cpu.arm.family` for decoded classes. |
+| `dist.cpu.refill.*` | One reason per explicit refill: direct branch, exchange, data result, transfer, exception or jump/firmware hand-off. |
+| `dist.ppu.miss.*` | One reason per miss, **including forced blank**: invalid snapshot during display, empty row or changed register/latch key. |
+| `dist.ppu.invalidate.*` | Line-zero cache decisions, not row counts: invalid/initial snapshot, background VRAM change, other VRAM or background palette change, or selective object checks. Counts the first applicable cause; object checks need not evict a row. |
+| `dist.ppu.composition.*` | Indexed or scalar renderer, exactly one per composed row. |
+| `dist.dma.reject.*` | First failed guard per attempted burst (inactive, boundary, address control, timing, competition, address, deadline or unsupported span). Not elements; late events bypassing the burst probe are excluded. |
 
 All distributions retain zero buckets, so Lab can distinguish measured
 inactivity from missing coverage. Select either dispatch counter in the

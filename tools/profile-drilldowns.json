@@ -1,0 +1,8 @@
+[
+  {"counter":"cpu.arm.dispatch", "groups":["cpu.arm.family", "cpu.arm.path"], "recipe":"profile-detail"},
+  {"counter":"dist.cpu.arm.family.Data", "groups":["cpu.arm.alu", "cpu.arm.operand", "cpu.arm.flags"], "recipe":"arm-detail"},
+  {"counter":"cpu.thumb.dispatch", "groups":["cpu.thumb.issue", "cpu.thumb.family"]},
+  {"counter":"cpu.pipeline_refills", "groups":["cpu.refill"], "recipe":"profile-detail"},
+  {"counter":"dist.ppu.row.compose", "groups":["ppu.miss", "ppu.invalidate", "ppu.composition"], "recipe":"profile-detail"},
+  {"counter":"dist.dma.element.scalar", "groups":["dma.reject"], "recipe":"profile-detail"}
+]
