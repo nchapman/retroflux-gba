@@ -87,10 +87,10 @@ accuracy or cover clock-dependent gameplay. [F-Zero audio differences](PLAN.md#g
 remain outside the acceptance suite.
 
 The [machine](src/gba/mod.rs) uses [checked CPU decoders](src/arm/).
-`src/lib.rs` adapts it to the [Retroflux SDK](https://github.com/nchapman/retroflux/blob/9685e26ec49bc7ca65b957d2e7d945cc77246497/CORE_SDK.md),
+`src/lib.rs` adapts it to the [Retroflux SDK](https://github.com/nchapman/retroflux/blob/655818ac76ba708111c8a20aeb2397050bbb9985/CORE_SDK.md),
 and `libretro/` exports the same implementation. Compared with v0.2.1,
 v0.3.0 uses the [shared low-pass filter](docs/quality.md#low-pass-comparison)
-and pins the SDK and Lab to `9685e26`.
+and pins the SDK and Lab to `655818a`.
 
 Run `mise run lab -- suite list` to see gameplay suites. The first Lab run
 builds the pinned revision with Cargo and caches it across projects.
