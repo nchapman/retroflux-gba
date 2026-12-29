@@ -11,6 +11,21 @@ indices use checked little-endian `u32`. The wire tests pin a full image from
 the previous codec and exact Flash bytes. Decode into a fresh candidate and
 validate before committing; never serialize host battery bytes or scratch caches.
 
+## Audio qualification
+
+- **Hardware fidelity.** Check the bias-dependent DAC hold and edge ordering in `src/gba/audio.rs`. Agreement with mGBA does not establish the response of the physical output circuit. Independent hardware captures are still needed.
+- **Signal integrity.** Compare early and late drains of the same partial block in `src/gba/audio.rs`. Check the queue and drain average after a fresh-session restore in `src/state/tests.rs`. Measure the optional low-pass separately from the DAC.
+- **Playback quality.** Capture the 32,768 Hz guest output before host conversion. Check queue depth, underruns, drops and latency separately on desktop and handheld. Level-matched listening during pause, resume and rate changes is still needed.
+
+For an output-preserving change require identical sample counts, PCM digests
+and restored output, and no new steady-state allocations. The historical
+[paired calibration](https://github.com/nchapman/retroflux/blob/c3f47c0b7dec7b9ec516ce0c4f8c6b4bda75ba4e/docs/dsp.md#post-review-calibration)
+measured 523,438 ns p95 per synthetic frame on `arm-iwram`.
+Use that result as a reference, not a portable time limit. Recalibrate with
+identical builds on the test host, then alternate base and candidate.
+Investigate repeatable slowdowns outside the same-build noise on each
+workload. Record intentional sound changes against a separate audio baseline.
+
 ## Public checks
 
 Start with `mise run check`. The two lint reviews, `mise run lint:strict`
