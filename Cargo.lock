@@ -513,7 +513,7 @@ source = "git+https://github.com/nchapman/retroflux.git?rev=9685e26ec49bc7ca65b9
 
 [[package]]
 name = "retroflux-gba"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "blake3",
  "blip_buf",
@@ -534,7 +534,7 @@ dependencies = [
 
 [[package]]
 name = "retroflux-gba-libretro"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "retroflux-gba",
  "retroflux-libretro-export",

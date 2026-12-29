@@ -1,5 +1,10 @@
 # Retroflux GBA changelog
 
+## 0.3.0 — 2026-12-29
+
+- Add Multiboot startup and correct BIOS bus values, IRQ returns, VRAM fetches and DMA timing.
+- Link the Android ARM64 library for 16 KB memory pages.
+
 ## 0.2.1 — 2026-12-22
 
 - Add a Linux ARM 32-bit (ARMv7 hard-float) libretro build for devices

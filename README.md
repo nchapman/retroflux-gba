@@ -25,7 +25,7 @@ removal requires reloading the game.
 
 ### Saves and cartridge clock
 
-Use in-game saves to move from v0.1.0 to v0.2.x. [Save states](PLAN.md#lifecycle-gates)
+Use in-game saves to move from v0.1.0 to v0.3.0. [Save states](PLAN.md#lifecycle-gates)
 require the same cartridge, options and snapshot format (v4 since v0.2.0).
 Loading a state doesn't rewind save RAM or the cartridge clock. For deterministic
 replay, restore all three from the same checkpoint.
@@ -87,10 +87,10 @@ accuracy or cover clock-dependent gameplay. [F-Zero audio differences](PLAN.md#g
 remain outside the acceptance suite.
 
 The [machine](src/gba/mod.rs) uses [checked CPU decoders](src/arm/).
-`src/lib.rs` adapts it to the [Retroflux SDK](https://github.com/nchapman/retroflux/blob/b6e28c7e5c8a34e2c0f70a4aa0071c7bad9da032/CORE_SDK.md),
+`src/lib.rs` adapts it to the [Retroflux SDK](https://github.com/nchapman/retroflux/blob/9685e26ec49bc7ca65b957d2e7d945cc77246497/CORE_SDK.md),
 and `libretro/` exports the same implementation. Compared with v0.2.1,
-`main` uses the [shared low-pass filter](docs/quality.md#low-pass-comparison)
-and pins the SDK and Lab to `b6e28c7`.
+v0.3.0 uses the [shared low-pass filter](docs/quality.md#low-pass-comparison)
+and pins the SDK and Lab to `9685e26`.
 
 Run `mise run lab -- suite list` to see gameplay suites. The first Lab run
 builds the pinned revision with Cargo and caches it across projects.
