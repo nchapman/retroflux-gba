@@ -1,5 +1,5 @@
 use native_retroflux_gba::Core;
-use retroflux_sdk::{AvInfo, Content, Emulator, Geometry, Step};
+use retroflux_sdk::{AvInfo, Content, Emulator, Geometry, Load, PixelFormat, Step};
 use retroflux_test_host::TestHost;
 
 /// Forced blank and never-drawn rows are white in RGB565.
@@ -20,6 +20,9 @@ fn no_content_presents_white_frames_at_sixty_hertz() {
     host.run_frames(1).unwrap();
     let frame = host.video.last_frame().unwrap();
     assert_eq!((frame.width, frame.height), (240, 160));
+    assert_eq!(frame.format, PixelFormat::Rgb565);
+    assert_eq!(frame.pitch, 240 * 2);
+    assert_eq!(frame.data.len(), 160 * frame.pitch);
     assert!(words(frame.data).iter().all(|&w| w == WHITE));
     host.run_frames(59).unwrap();
     assert_eq!(host.video.presentations(), 60);
@@ -42,7 +45,7 @@ fn reset_restores_the_first_frame() {
 /// The AV info the reference core declares, which the lab compares exactly.
 #[test]
 fn declared_av_info_matches_the_reference() {
-    let core = Core::load(Content::None).unwrap();
+    let core = Load::content(Content::None).build::<Core>().unwrap();
     assert_eq!(
         core.av_info(),
         AvInfo {
@@ -67,10 +70,23 @@ fn unsupported_options_are_rejected_without_changing_the_session() {
         ("mgba_frameskip", "11"),
         ("mgba_use_bios", "ON"),
     ] {
-        assert!(TestHost::<Core>::load_with_options(Content::None, &[(key, value)]).is_err());
-        assert!(host.session().set_option(key, value).is_err());
+        assert!(
+            TestHost::<Core>::load(Load::content(Content::None).options(&[(key, value)])).is_err()
+        );
+        assert!(host.session_mut().set_option(key, value).is_err());
     }
     assert_eq!(host.capture_state().unwrap(), before);
+}
+
+#[test]
+fn idle_policy_can_only_change_on_reload() {
+    const IDLE: &str = "mgba_idle_optimization";
+    let load = Load::content(Content::None).options(&[(IDLE, "Don't Remove")]);
+    let mut host = TestHost::<Core>::load(load).unwrap();
+    let before = host.capture_state().unwrap();
+    assert!(host.session_mut().set_option(IDLE, "Remove Known").is_err());
+    assert_eq!(host.capture_state().unwrap(), before);
+    assert_eq!(host.run_frames(1).unwrap(), Step::Continue);
 }
 
 #[test]
@@ -104,8 +120,12 @@ fn audio_counts_follow_the_reference_drain() {
 #[test]
 fn content_must_fit_the_game_pak_window() {
     let rom = vec![0; 32 * 1024 * 1024 + 1];
-    assert!(Core::load(Content::Bytes(&rom)).is_err());
-    assert!(Core::load(Content::Bytes(&rom[..rom.len() - 1])).is_ok());
+    assert!(Load::content(Content::Bytes(&rom)).build::<Core>().is_err());
+    assert!(
+        Load::content(Content::Bytes(&rom[..rom.len() - 1]))
+            .build::<Core>()
+            .is_ok()
+    );
 }
 
 #[test]

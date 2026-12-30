@@ -1,8 +1,6 @@
 //! Native SDK throughput, not a hardware correctness test. See `mise run bench:compare`.
-mod archive;
-
 use native_retroflux_gba::Core;
-use retroflux_sdk::{Content, CoreError};
+use retroflux_sdk::{Content, CoreError, Load};
 use retroflux_test_host::{
     bench::{self, Inputs, Report},
     workload::{self, Limits, Route},
@@ -86,9 +84,10 @@ fn selection(input: impl Read) -> Result<Vec<Route>, CoreError> {
 }
 
 fn replay(row: &Route) -> Result<Report, CoreError> {
-    let (rom, frames) = row.load(|path| archive::read(path, LIMITS.max_content))?;
+    let (rom, frames) = row.load_member(retroflux_libretro::read_archive_member_exact)?;
     let name = format!("{}/{}", row.suite, row.id);
-    bench::run::<Core>(&name, Content::Bytes(&rom), Inputs::Replay(&frames))
+    let load = Load::content(Content::Bytes(&rom));
+    bench::run::<Core>(&name, load, Inputs::Replay(&frames))
 }
 
 fn main() -> Result<(), CoreError> {
@@ -198,8 +197,9 @@ mod tests {
         let result = replay(&routes[0]).unwrap();
         assert_eq!(result.name, "gba/first");
         assert_eq!(result.frames, 1);
+        let load = Load::content(Content::Bytes(rom));
         let run = |frame| {
-            bench::run::<Core>("direct", Content::Bytes(rom), Inputs::Replay(&[frame]))
+            bench::run::<Core>("direct", load, Inputs::Replay(&[frame]))
                 .unwrap()
                 .digest
         };

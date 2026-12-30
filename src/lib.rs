@@ -23,8 +23,8 @@ pub mod timeline;
 use sha2::{Digest, Sha256};
 
 use retroflux_sdk::{
-    AvInfo, Button, Content, CoreError, CoreInfo, Emulator, FrameContext, Geometry,
-    InputDescriptor, Step,
+    AvInfo, Button, CoreError, CoreInfo, Emulator, FrameContext, Geometry, InputDescriptor,
+    LoadConfig, LoadContent, PixelFormat, Step, Video,
 };
 
 use gba::{
@@ -33,66 +33,18 @@ use gba::{
 
 /// Joypad labels, in the SDK's virtual button order.
 const INPUT_DESCRIPTORS: &[InputDescriptor] = &[
-    InputDescriptor {
-        port: 0,
-        control: Button::B.control(),
-        description: "B",
-    },
-    InputDescriptor {
-        port: 0,
-        control: Button::Y.control(),
-        description: "Unused",
-    },
-    InputDescriptor {
-        port: 0,
-        control: Button::Select.control(),
-        description: "Select",
-    },
-    InputDescriptor {
-        port: 0,
-        control: Button::Start.control(),
-        description: "Start",
-    },
-    InputDescriptor {
-        port: 0,
-        control: Button::Up.control(),
-        description: "Up",
-    },
-    InputDescriptor {
-        port: 0,
-        control: Button::Down.control(),
-        description: "Down",
-    },
-    InputDescriptor {
-        port: 0,
-        control: Button::Left.control(),
-        description: "Left",
-    },
-    InputDescriptor {
-        port: 0,
-        control: Button::Right.control(),
-        description: "Right",
-    },
-    InputDescriptor {
-        port: 0,
-        control: Button::A.control(),
-        description: "A",
-    },
-    InputDescriptor {
-        port: 0,
-        control: Button::X.control(),
-        description: "Unused",
-    },
-    InputDescriptor {
-        port: 0,
-        control: Button::L.control(),
-        description: "L",
-    },
-    InputDescriptor {
-        port: 0,
-        control: Button::R.control(),
-        description: "R",
-    },
+    InputDescriptor::button(0, Button::B, "B"),
+    InputDescriptor::button(0, Button::Y, "Unused"),
+    InputDescriptor::button(0, Button::Select, "Select"),
+    InputDescriptor::button(0, Button::Start, "Start"),
+    InputDescriptor::button(0, Button::Up, "Up"),
+    InputDescriptor::button(0, Button::Down, "Down"),
+    InputDescriptor::button(0, Button::Left, "Left"),
+    InputDescriptor::button(0, Button::Right, "Right"),
+    InputDescriptor::button(0, Button::A, "A"),
+    InputDescriptor::button(0, Button::X, "Unused"),
+    InputDescriptor::button(0, Button::L, "L"),
+    InputDescriptor::button(0, Button::R, "R"),
 ];
 
 /// The cartridge machine behind the native SDK and the libretro export,
@@ -160,15 +112,7 @@ impl Emulator for Core {
     const INPUT_DESCRIPTORS: &'static [InputDescriptor] = INPUT_DESCRIPTORS;
 
     const OPTIONS: &'static [retroflux_sdk::CoreOption] = options::OPTIONS;
-    const STARTUP_ONLY_OPTIONS: &'static [&'static str] = &[options::IDLE];
-
-    fn load_configured(content: Content<'_>, choices: &[(&str, &str)]) -> Result<Self, CoreError> {
-        let mut core = Self::load(content)?;
-        for &(key, value) in choices {
-            core.machine.sys.settings.apply(key, value)?;
-        }
-        Ok(core)
-    }
+    const VIDEO: Video = Video::software(PixelFormat::Rgb565);
 
     fn set_option(&mut self, key: &str, value: &str) -> Result<(), CoreError> {
         if key == options::IDLE {
@@ -180,10 +124,11 @@ impl Emulator for Core {
         Ok(())
     }
 
-    fn load(content: Content<'_>) -> Result<Self, CoreError> {
+    fn load(content: LoadContent<'_>, config: LoadConfig<'_>) -> Result<Self, CoreError> {
         let rom = match content {
-            Content::None => Vec::new(),
-            Content::Bytes(bytes) => {
+            LoadContent::Path(_) => return Err("GBA cartridges require byte content".into()),
+            LoadContent::None => Vec::new(),
+            LoadContent::Bytes(bytes) => {
                 if bytes.len() < 0xC4 {
                     return Err("GBA headers are 0xC4 bytes".into());
                 }
@@ -193,9 +138,14 @@ impl Emulator for Core {
                 bytes.to_vec()
             }
         };
+        let content_id = Sha256::digest(&rom).into();
+        let mut machine = gba::Gba::new(rom);
+        for &(key, value) in config.options() {
+            machine.sys.settings.apply(key, value)?;
+        }
         Ok(Self {
-            content_id: Sha256::digest(&rom).into(),
-            machine: gba::Gba::new(rom),
+            content_id,
+            machine,
             drain: Drain::new(),
             audio_pairs: Box::new([[0; 2]; gba::audio::MAX_READY as usize]),
         })
@@ -311,7 +261,8 @@ impl Emulator for Core {
         self.restore(bytes)
     }
 
-    fn reset(&mut self) {
+    fn reset(&mut self) -> Result<(), CoreError> {
         self.machine.reset();
+        Ok(())
     }
 }

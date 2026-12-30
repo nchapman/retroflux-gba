@@ -8,7 +8,7 @@
 use std::{path::PathBuf, process::Command};
 
 use native_retroflux_gba::Core;
-use retroflux_sdk::Content;
+use retroflux_sdk::{Content, Load};
 use retroflux_test_host::TestHost;
 use sha2::{Digest, Sha256};
 
@@ -101,9 +101,12 @@ fn snapshots_reject_bad_magic_and_keep_newer_battery_data() {
 
     let rom = build_probe("conformance");
     let frames = [Frame::default(); 20];
-    let checks = Checks::<Core>::new(Content::Bytes(&rom), &frames).with_state();
-    checks.rejects_corruption(5, |bytes| bytes[0] ^= 1).unwrap();
-    checks.restore_with_newer_persistence(5, 15).unwrap();
+    let load = Load::content(Content::Bytes(&rom));
+    for boot in [load, load.options(&[("mgba_frameskip", "2")])] {
+        let checks = Checks::<Core>::new(boot, &frames).with_state();
+        checks.rejects_corruption(5, |bytes| bytes[0] ^= 1).unwrap();
+        checks.restore_with_newer_persistence(5, 15).unwrap();
+    }
 }
 
 #[test]
@@ -132,9 +135,8 @@ fn spinning_wait_exposes_the_interrupted_pc_on_frame_four() {
     // The original TEST cartridge doesn't trigger the reference's known
     // wait policy. Compare the spinning control, not a game-specific fix.
     let rom = build_probe("idlewait");
-    let mut host = TestHost::<Core>::load_with_options(
-        Content::Bytes(&rom),
-        &[("mgba_idle_optimization", "Don't Remove")],
+    let mut host = TestHost::<Core>::load(
+        Load::content(Content::Bytes(&rom)).options(&[("mgba_idle_optimization", "Don't Remove")]),
     )
     .unwrap();
     host.run_frames(4).unwrap();
@@ -244,10 +246,11 @@ fn opposing_directions_take_effect_on_the_first_live_option_update() {
     let rom = build_probe("keypad");
     let key = "mgba_allow_opposing_directions";
     let mut host =
-        TestHost::<Core>::load_with_options(Content::Bytes(&rom), &[(key, "no")]).unwrap();
+        TestHost::<Core>::load(Load::content(Content::Bytes(&rom)).options(&[(key, "no")]))
+            .unwrap();
     for (choice, expected) in [(None, 0x30e), (Some("no"), 0x3fe), (Some("yes"), 0x30e)] {
         if let Some(value) = choice {
-            host.session().set_option(key, value).unwrap();
+            host.session_mut().set_option(key, value).unwrap();
         }
         for _ in 0..2 {
             let keys = [
@@ -271,9 +274,10 @@ fn opposing_directions_take_effect_on_the_first_live_option_update() {
 #[test]
 fn skipped_frames_hold_the_picture_but_not_audio_or_emulation() {
     let rom = build_probe("colors");
-    let mut host =
-        TestHost::<Core>::load_with_options(Content::Bytes(&rom), &[("mgba_frameskip", "2")])
-            .unwrap();
+    let mut host = TestHost::<Core>::load(
+        Load::content(Content::Bytes(&rom)).options(&[("mgba_frameskip", "2")]),
+    )
+    .unwrap();
     host.run_frames(1).unwrap();
     let first = host.video.last_frame().unwrap().data.to_vec();
     host.run_frames(2).unwrap();
@@ -297,7 +301,7 @@ fn low_pass_truncates_the_selected_weight_and_keeps_independent_stereo_history()
             ("mgba_audio_low_pass_filter", "enabled"),
             ("mgba_audio_low_pass_range", percent),
         ];
-        let mut wet = TestHost::<Core>::load_with_options(content, &options).unwrap();
+        let mut wet = TestHost::<Core>::load(Load::content(content).options(&options)).unwrap();
         wet.run_frames(3).unwrap();
         assert_eq!(dry.audio.samples().len(), wet.audio.samples().len());
         let mut history = [0_i64; 2];
@@ -318,8 +322,8 @@ fn filtered_audio_and_skipped_video_resume_in_a_fresh_session() {
         ("mgba_audio_low_pass_range", "50"),
         ("mgba_frameskip", "3"),
     ];
-    let load = || TestHost::<Core>::load_with_options(Content::Bytes(&rom), &options).unwrap();
-    let mut host = load();
+    let load = Load::content(Content::Bytes(&rom)).options(&options);
+    let mut host = TestHost::<Core>::load(load).unwrap();
     host.run_frames(2).unwrap();
     let samples = host.audio.samples();
     assert_eq!((samples[5].left, samples[5].right), (4, 1));
@@ -331,7 +335,7 @@ fn filtered_audio_and_skipped_video_resume_in_a_fresh_session() {
     assert!(other.restore_state(&checkpoint).is_err());
     assert_eq!(other.capture_state().unwrap(), before);
     other.run_frames(1).unwrap();
-    let mut restored = load();
+    let mut restored = TestHost::<Core>::load(load).unwrap();
     restored.restore_state(&checkpoint).unwrap();
     for _ in 0..5 {
         host.run_frames(1).unwrap();

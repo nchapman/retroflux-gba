@@ -127,7 +127,7 @@ fn rechecks_open_files_against_exported_identities() {
 }
 
 #[test]
-fn zip_must_have_one_member_with_the_exported_name() {
+fn zip_uses_the_exact_exported_name_even_for_identical_files() {
     let dir = tempfile::tempdir().unwrap();
     let mut data = fixture(dir.path());
     let archive = dir.path().join("fixture.zip");
@@ -153,5 +153,8 @@ with zipfile.ZipFile('fixture.zip', 'a') as z: z.write('fixture.gba', sys.argv[1
     let renamed = workload(data.to_string().as_bytes()).unwrap();
     assert!(replay(&renamed[0]).is_err());
     add_member("other.gba");
+    assert!(replay(&routes[0]).is_ok());
+    assert!(replay(&renamed[0]).is_err());
+    add_member("game.gba");
     assert!(replay(&routes[0]).is_err());
 }

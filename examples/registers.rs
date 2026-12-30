@@ -1,16 +1,13 @@
 //! Read a complete, private acceptance workload from pinned Lab.
 
-mod archive;
-
 use native_retroflux_gba::{
     Core,
     registers::{Rows, capture},
 };
-use retroflux_core::{Host, Session};
 use retroflux_recording::Frame;
-use retroflux_sdk::{Content, CoreError, Emulator, NativeSession, Step};
+use retroflux_sdk::{Content, CoreError, Emulator, Step};
 use retroflux_test_host::{
-    AudioCount, LatestAv, VideoCount,
+    TestHost,
     workload::{self, Limits, Route},
 };
 use retroflux_trace::registers;
@@ -45,21 +42,13 @@ fn workload(input: impl Read) -> Result<Vec<Route>, CoreError> {
 }
 
 fn replay(row: &Route) -> Result<Rows, CoreError> {
-    let (rom, mut movie) = row.open(|path| archive::read(path, LIMITS.max_content))?;
-    let mut session = NativeSession::<Core>::load(Content::Bytes(&rom))?;
-    let mut video = VideoCount::default();
-    let mut audio = AudioCount::default();
-    let mut av = LatestAv::default();
+    let (rom, mut movie) = row.open_member(retroflux_libretro::read_archive_member_exact)?;
+    let mut host = TestHost::<Core>::load_counting(Content::Bytes(&rom))?;
     let (result, rows) = capture(|| -> Result<(), CoreError> {
         for _ in 0..movie.frames() {
             let mut input = Frame(movie.read_frame()?);
-            let mut host = Host {
-                input: &mut input,
-                video: &mut video,
-                audio: &mut audio,
-                av: &mut av,
-            };
-            if session.step(&mut host)? != Step::Continue {
+            let (session, mut services) = host.parts_with_input(&mut input);
+            if session.step(&mut services)? != Step::Continue {
                 return Err("unexpected core shutdown".into());
             }
         }

@@ -10,39 +10,37 @@ const FRAMESKIP: &str = "mgba_frameskip";
 pub(crate) const IDLE: &str = "mgba_idle_optimization";
 
 pub(crate) const OPTIONS: &[CoreOption] = &[
-    CoreOption {
-        key: LOW_PASS,
-        description: "Low-pass audio filter",
-        default: "disabled",
-        values: &["disabled", "enabled"],
-    },
-    CoreOption {
-        key: RANGE,
-        description: "Low-pass filter strength (%)",
-        default: "60",
-        values: &[
+    CoreOption::new(
+        LOW_PASS,
+        "Low-pass audio filter",
+        "disabled",
+        &["disabled", "enabled"],
+    )
+    .labels(&["Disabled", "Enabled"]),
+    CoreOption::new(
+        RANGE,
+        "Low-pass filter strength (%)",
+        "60",
+        &[
             "5", "10", "15", "20", "25", "30", "35", "40", "45", "50", "55", "60", "65", "70",
             "75", "80", "85", "90", "95",
         ],
-    },
-    CoreOption {
-        key: OPPOSING,
-        description: "Allow opposing directions",
-        default: "no",
-        values: &["no", "yes"],
-    },
-    CoreOption {
-        key: IDLE,
-        description: "Idle loop removal (reload required)",
-        default: "Remove Known",
-        values: &["Remove Known", "Don't Remove"],
-    },
-    CoreOption {
-        key: FRAMESKIP,
-        description: "Frames to skip after each rendered frame",
-        default: "0",
-        values: &["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"],
-    },
+    ),
+    CoreOption::new(OPPOSING, "Allow opposing directions", "no", &["no", "yes"])
+        .labels(&["No", "Yes"]),
+    CoreOption::new(
+        IDLE,
+        "Idle loop removal (reload required)",
+        "Remove Known",
+        &["Remove Known", "Don't Remove"],
+    )
+    .startup_only(),
+    CoreOption::new(
+        FRAMESKIP,
+        "Frames to skip after each rendered frame",
+        "0",
+        &["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"],
+    ),
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -98,7 +96,7 @@ impl Settings {
 mod tests {
     use super::IDLE;
     use crate::{Core, arm, gba::io};
-    use retroflux_sdk::{Content, Emulator};
+    use retroflux_sdk::{Content, Emulator, Load};
 
     // ldrh r1,[r2]; ands r1,r3; cmp r1,#0; beq loop
     const IRQ_WAIT: &[u16] = &[0x8811, 0x4019, 0x2900, 0xd0fb];
@@ -106,9 +104,12 @@ mod tests {
     fn poller(code: &[u16], policy: &str) -> crate::gba::Gba {
         let mut rom: Vec<_> = code.iter().flat_map(|op| op.to_le_bytes()).collect();
         rom.resize(256, 0);
-        let mut core = Core::load_configured(Content::Bytes(&rom), &[(IDLE, policy)]).unwrap();
+        let mut core = Load::content(Content::Bytes(&rom))
+            .options(&[(IDLE, policy)])
+            .build::<Core>()
+            .unwrap();
         assert!(core.set_option(IDLE, "Remove Known").is_err());
-        core.reset();
+        core.reset().unwrap();
         let (cpu, sys) = (&mut core.machine.cpu, &mut core.machine.sys);
         cpu.set_execution_mode(true);
         cpu.jump(sys, 0x0800_0000);

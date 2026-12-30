@@ -1,5 +1,5 @@
 use native_retroflux_gba::{Core, gba::Gba};
-use retroflux_sdk::Content;
+use retroflux_sdk::{Content, Load};
 use retroflux_test_host::TestHost;
 
 const DATA: u32 = 0x0800_00c4;
@@ -65,8 +65,8 @@ fn serial_calendar_rolls_into_leap_day_at_the_exact_cycle_and_survives_reset() {
 #[test]
 fn host_clock_is_separate_from_flash_and_replays_with_machine_state() {
     let rom = cartridge();
-    let load = || TestHost::<Core>::load(Content::Bytes(&rom)).unwrap();
-    let mut host = load();
+    let load = Load::content(Content::Bytes(&rom));
+    let mut host = TestHost::<Core>::load(load).unwrap();
     let initial = host.rtc().unwrap();
     assert_eq!(initial.len(), 12);
     host.run_frames(1).unwrap();
@@ -84,7 +84,7 @@ fn host_clock_is_separate_from_flash_and_replays_with_machine_state() {
     assert_eq!(host.capture_state().unwrap(), final_state);
     host.reset().unwrap();
     assert_eq!(host.rtc().unwrap(), end);
-    let mut fresh = load();
+    let mut fresh = TestHost::<Core>::load(load).unwrap();
     fresh.restore_rtc(&end).unwrap();
     fresh.run_frames(1).unwrap();
     host.run_frames(1).unwrap();

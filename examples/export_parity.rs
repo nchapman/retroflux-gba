@@ -10,9 +10,8 @@ use retroflux_compare::{
     Channel,
     parity::{Parity, buttons},
 };
-use retroflux_core::Button;
 use retroflux_libretro::{Directories, LibretroCore, LibretroSession, MemoryRegion};
-use retroflux_sdk::{Content, CoreError, NativeSession};
+use retroflux_sdk::{Button, Content, CoreError, NativeSession};
 
 #[path = "../tests/probes/sram.rs"]
 mod sram;

@@ -1,14 +1,12 @@
 //! Native frame timings (normal build) or work counters (profile build).
 //! Use the mise task to join these passes into a Lab capture.
 
-mod archive;
-
 use native_retroflux_gba::Core;
-use retroflux_core::{Host, Session};
 use retroflux_recording::Frame;
-use retroflux_sdk::{Content, CoreError, NativeSession, Step};
+use retroflux_sdk::{Content, CoreError, Step};
+use retroflux_test_host::profile as worker;
 use retroflux_test_host::{
-    AudioCount, LatestAv, VideoCount, bench,
+    CountingHost, TestHost, bench,
     workload::{self, Limits},
 };
 use serde_json::{Value, json};
@@ -23,49 +21,19 @@ const LIMITS: Limits = Limits {
 };
 const MAX_SAFE: u64 = (1 << 53) - 1;
 
-fn interval(first: usize, count: Option<usize>, total: usize) -> Result<Range<usize>, CoreError> {
-    let start = first.checked_sub(1).ok_or("first frame must be positive")?;
-    let end = count.map_or(Some(total), |n| start.checked_add(n));
-    match end {
-        Some(end) if start < end && end <= total => Ok(start..end),
-        _ => Err("profile window outside recording".into()),
-    }
-}
+type Replay = CountingHost<Core>;
 
-struct Replay {
-    session: NativeSession<Core>,
-    video: VideoCount,
-    audio: AudioCount,
-    av: LatestAv,
-}
-
-impl Replay {
-    fn load(content: Content<'_>) -> Result<Self, CoreError> {
-        Ok(Self {
-            session: NativeSession::<Core>::load(content)?,
-            video: VideoCount::default(),
-            audio: AudioCount::default(),
-            av: LatestAv::default(),
-        })
-    }
-
-    fn prepare<'a>(
-        &'a mut self,
-        input: &'a mut Frame,
-    ) -> impl FnMut() -> Result<(), CoreError> + 'a {
-        let mut host = std::hint::black_box(Host {
-            input,
-            video: &mut self.video,
-            audio: &mut self.audio,
-            av: &mut self.av,
-        });
-        let session = &mut self.session;
-        move || {
-            if session.step(&mut host)? != Step::Continue {
-                return Err("unexpected core shutdown during profiling".into());
-            }
-            Ok(())
+fn prepare<'a>(
+    replay: &'a mut Replay,
+    input: &'a mut Frame,
+) -> impl FnMut() -> Result<(), CoreError> + 'a {
+    let (session, services) = replay.parts_with_input(input);
+    let mut host = std::hint::black_box(services);
+    move || {
+        if session.step(&mut host)? != Step::Continue {
+            return Err("unexpected core shutdown during profiling".into());
         }
+        Ok(())
     }
 }
 
@@ -74,7 +42,7 @@ impl Replay {
 #[inline(never)]
 fn profile_window(replay: &mut Replay, frames: &[Frame]) -> Result<(), CoreError> {
     for mut input in frames.iter().copied() {
-        replay.prepare(&mut input)()?;
+        prepare(replay, &mut input)()?;
     }
     Ok(())
 }
@@ -84,19 +52,10 @@ fn sample(
     count: Option<usize>,
     repeat: usize,
     mut input: impl BufRead,
-    mut out: impl Write,
+    out: impl Write,
 ) -> Result<(), CoreError> {
-    if !(1..=1000).contains(&repeat) {
-        return Err("expected 1–1000 sample repeats".into());
-    }
-    let mut line = Vec::new();
-    input
-        .by_ref()
-        .take(LIMITS.max_json + 1)
-        .read_until(b'\n', &mut line)?;
-    if line.pop() != Some(b'\n') {
-        return Err("expected a single workload line".into());
-    }
+    let repeat = worker::repeats(repeat)?;
+    let line = worker::workload_line(&mut input, LIMITS.max_json)?;
     let routes = workload::read(&line[..], env!("CARGO_PKG_NAME"), LIMITS)?;
     let [row] = routes.as_slice() else {
         return Err("sampling requires one case".into());
@@ -104,24 +63,15 @@ fn sample(
     if row.mode != "gba" {
         return Err("expected GBA workload".into());
     }
-    let (rom, script) = row.load(|path| archive::read(path, LIMITS.max_content))?;
-    let window = interval(first, count, script.len())?;
-    writeln!(out, "READY")?;
-    out.flush()?;
-    let mut signal = [0];
-    input.read_exact(&mut signal)?;
-    if signal[0] != b'\n' {
-        return Err("expected sampler start signal".into());
-    }
-    for _ in 0..repeat {
-        let mut replay = Replay::load(Content::Bytes(&rom))?;
+    let (rom, script) = row.load_member(retroflux_libretro::read_archive_member_exact)?;
+    let window = worker::window(first, count, script.len())?;
+    worker::sample(input, out, repeat, window.end, |_| {
+        let mut replay = TestHost::<Core>::load_counting(Content::Bytes(&rom))?;
         for mut frame in script[..window.start].iter().copied() {
-            replay.prepare(&mut frame)()?;
+            prepare(&mut replay, &mut frame)()?;
         }
-        profile_window(&mut replay, &script[window.clone()])?;
-    }
-    writeln!(out, "DONE")?;
-    Ok(())
+        profile_window(&mut replay, &script[window.clone()])
+    })
 }
 
 fn observe(
@@ -129,13 +79,13 @@ fn observe(
     script: &[Frame],
     window: Range<usize>,
 ) -> Result<Value, CoreError> {
-    let mut replay = Replay::load(content)?;
+    let mut replay = TestHost::<Core>::load_counting(content)?;
     #[cfg(not(feature = "profile"))]
     let mut times = Vec::with_capacity(window.len());
     #[cfg(feature = "profile")]
     let mut series = std::collections::BTreeMap::new();
     for (index, mut input) in script[..window.end].iter().copied().enumerate() {
-        let mut step = replay.prepare(&mut input);
+        let mut step = prepare(&mut replay, &mut input);
         if index < window.start {
             step()?;
             continue;
@@ -180,13 +130,13 @@ fn run(
         return Err("expected at most 256 GBA workload routes".into());
     }
     for row in &routes {
-        interval(first, count, row.frames as usize)?;
+        worker::window(first, count, row.frames as usize)?;
     }
     for row in routes {
-        let (rom, script) = row.load(|path| archive::read(path, LIMITS.max_content))?;
+        let (rom, script) = row.load_member(retroflux_libretro::read_archive_member_exact)?;
         let content = Content::Bytes(&rom);
         let name = format!("{}/{}", row.suite, row.id);
-        let window = interval(first, count, script.len())?;
+        let window = worker::window(first, count, script.len())?;
         let mut pass = observe(content, &script, window)?;
         // Verify the entire recording independently, even for a short observed window.
         pass["digest"] = bench::replay_digest::<Core>(&name, content, &script)?.into();
@@ -234,8 +184,8 @@ mod tests {
 
     #[test]
     fn validates_one_based_windows() {
-        assert_eq!(interval(2, Some(2), 4).unwrap(), 1..3);
-        assert_eq!(interval(2, None, 4).unwrap(), 1..4);
+        assert_eq!(worker::window(2, Some(2), 4).unwrap(), 1..3);
+        assert_eq!(worker::window(2, None, 4).unwrap(), 1..4);
         for (first, count) in [
             (0, None),
             (5, None),
@@ -243,7 +193,7 @@ mod tests {
             (2, Some(4)),
             (2, Some(usize::MAX)),
         ] {
-            assert!(interval(first, count, 4).is_err());
+            assert!(worker::window(first, count, 4).is_err());
         }
     }
 

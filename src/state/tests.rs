@@ -1,7 +1,9 @@
 use super::*;
 use crate::timeline::Event;
-use retroflux_sdk::{Content, Emulator};
+use retroflux_sdk::{Content, Emulator, Load};
 use retroflux_test_host::TestHost;
+
+const BLANK_CART: Load<'static> = Load::content(Content::Bytes(&[0; 256]));
 
 fn snapshot(core: &Core) -> Vec<u8> {
     let mut bytes = vec![0xcc; core.state_bytes()];
@@ -11,7 +13,7 @@ fn snapshot(core: &Core) -> Vec<u8> {
 
 #[test]
 fn object_code_window_resumes_from_current_and_legacy_v4_states() {
-    let mut core = Core::load(Content::Bytes(&[0; 256])).unwrap();
+    let mut core = BLANK_CART.build::<Core>().unwrap();
     let machine = &mut core.machine;
     machine.sys.mem.vram[0x10008..0x1000c].copy_from_slice(&0xe3a0_102au32.to_le_bytes());
     machine.cpu.jump(&mut machine.sys, 0x0601_0000);
@@ -19,7 +21,7 @@ fn object_code_window_resumes_from_current_and_legacy_v4_states() {
     core.machine.cpu.active_offset = 0x8000;
     let legacy = snapshot(&core);
     for state in [current, legacy] {
-        core.reset();
+        core.reset().unwrap();
         core.restore(&state).unwrap();
         let machine = &mut core.machine;
         for _ in 0..3 {
@@ -35,27 +37,31 @@ fn multiboot_restore_keeps_live_ram_and_original_reset_image_separate() {
     image[3] = 0xea;
     image[0xb2] = 0x96;
     image[0xe0..0xe4].copy_from_slice(&0x0200_0100u32.to_le_bytes());
-    let mut core = Core::load(Content::Bytes(&image)).unwrap();
+    let mut core = Load::content(Content::Bytes(&image))
+        .build::<Core>()
+        .unwrap();
     assert_eq!(core.save_ram_bytes(), 0);
     core.machine.sys.mem.ewram[3] = 42;
     let state = snapshot(&core);
-    core.reset();
+    core.reset().unwrap();
     core.restore(&state).unwrap();
     assert_eq!(core.machine.sys.mem.ewram[3], 42);
-    core.reset();
+    core.reset().unwrap();
     assert_eq!(&core.machine.sys.mem.ewram[..image.len()], &image);
 
     // A small cartridge can also reference RAM, but links its code in ROM.
     for offset in [0xe4, 0xe8] {
         image[offset..offset + 4].copy_from_slice(&0x0800_0100u32.to_le_bytes());
     }
-    let cart = Core::load(Content::Bytes(&image)).unwrap();
+    let cart = Load::content(Content::Bytes(&image))
+        .build::<Core>()
+        .unwrap();
     assert_eq!(cart.machine.sys.mem.rom, image);
 }
 
 #[test]
 fn failed_restore_never_replaces_live_state() {
-    let mut core = Core::load(Content::Bytes(&[0; 256])).unwrap();
+    let mut core = BLANK_CART.build::<Core>().unwrap();
     let initial = snapshot(&core);
     core.machine.run_frame();
     let live = snapshot(&core);
@@ -70,11 +76,13 @@ fn failed_restore_never_replaces_live_state() {
         modified[index] ^= 1;
         reject(&mut core, &modified);
     }
-    let other = Core::load(Content::Bytes(&[1; 256])).unwrap();
+    let other = Load::content(Content::Bytes(&[1; 256]))
+        .build::<Core>()
+        .unwrap();
     reject(&mut core, &snapshot(&other));
     // A well-checksummed image can still contain invalid hardware state.
     // Drain is last, so the entire staged machine has already been decoded.
-    let mut invalid = Core::load(Content::Bytes(&[0; 256])).unwrap();
+    let mut invalid = BLANK_CART.build::<Core>().unwrap();
     invalid.drain.average = f32::NAN;
     reject(&mut core, &snapshot(&invalid));
     invalid.drain = Drain::new();
@@ -92,7 +100,7 @@ fn failed_restore_never_replaces_live_state() {
 
 #[test]
 fn agb_print_cursor_and_write_gate_survive_restore() {
-    let mut core = Core::load(Content::Bytes(&[0; 256])).unwrap();
+    let mut core = BLANK_CART.build::<Core>().unwrap();
     let gba = &mut core.machine;
     gba.sys.write16(&mut gba.cpu, 0x09fe_2ffe, 0x20);
     gba.sys.write16(&mut gba.cpu, 0x09fe_20fe, 7);
@@ -107,7 +115,7 @@ fn agb_print_cursor_and_write_gate_survive_restore() {
 
 #[test]
 fn pending_dma_irq_and_sound_resume_on_the_same_cycles() {
-    let mut core = Core::load(Content::None).unwrap();
+    let mut core = Load::content(Content::None).build::<Core>().unwrap();
     let gba = &mut core.machine;
     gba.run_frame();
     gba.sys.audio.take(77).unwrap();
@@ -158,12 +166,11 @@ fn fresh_native_session_resumes_the_audio_queue_and_drain_average() {
 
 #[test]
 fn checksummed_snapshots_cannot_force_unbounded_device_catch_up() {
-    let load = || Core::load(Content::Bytes(&[0; 256])).unwrap();
-    let mut live = load();
+    let mut live = BLANK_CART.build::<Core>().unwrap();
     live.machine.run_frame();
     let before = snapshot(&live);
     let mut reject = |change: fn(&mut gba::Gba)| {
-        let mut invalid = load();
+        let mut invalid = BLANK_CART.build::<Core>().unwrap();
         change(&mut invalid.machine);
         assert!(live.unserialize(&snapshot(&invalid)).is_err());
         assert_eq!(snapshot(&live), before);
@@ -179,9 +186,9 @@ fn checksummed_snapshots_cannot_force_unbounded_device_catch_up() {
 
 #[test]
 fn restore_rejects_an_active_dma_with_a_different_bus_deadline() {
-    let mut core = Core::load(Content::None).unwrap();
+    let mut core = Load::content(Content::None).build::<Core>().unwrap();
     let before = snapshot(&core);
-    let mut pending = Core::load(Content::None).unwrap();
+    let mut pending = Load::content(Content::None).build::<Core>().unwrap();
     let gba = &mut pending.machine;
     gba.sys.write32(&mut gba.cpu, 0x0400_00dc, 0x8400_0002);
     gba.sys.dma.channel[3].when += 1;
@@ -197,8 +204,10 @@ fn rejected_states_keep_the_cartridge_battery_and_replay_intact() {
     other[256] = 1;
     // Exercise the Emulator directly to inspect the internal battery mirror
     // before another frame can repopulate it from host storage.
-    let mut a = Core::load(Content::Bytes(&rom)).unwrap();
-    let b = Core::load(Content::Bytes(&other)).unwrap();
+    let mut a = Load::content(Content::Bytes(&rom)).build::<Core>().unwrap();
+    let b = Load::content(Content::Bytes(&other))
+        .build::<Core>()
+        .unwrap();
     let mut battery = vec![0xff; a.save_ram_bytes()];
     battery[0] = 0x55;
     battery[0x1ffff] = 0x33;
@@ -226,7 +235,7 @@ fn rejected_states_keep_the_cartridge_battery_and_replay_intact() {
 #[test]
 fn version_four_wire_image() {
     // Full image from the original v4 codec, including its SHA-256 trailer.
-    let mut core = Core::load(Content::Bytes(&[0; 256])).unwrap();
+    let mut core = BLANK_CART.build::<Core>().unwrap();
     core.machine.run_frame();
     let image = snapshot(&core);
     assert_eq!(
@@ -247,7 +256,7 @@ fn version_four_wire_image() {
 fn rtc_read_resumes_mid_byte_with_the_original_latch() {
     let mut rom = [0; 256];
     rom[224..235].copy_from_slice(b"SIIRTC_V001");
-    let mut core = Core::load(Content::Bytes(&rom)).unwrap();
+    let mut core = Load::content(Content::Bytes(&rom)).build::<Core>().unwrap();
     let data = 0x0800_00c4;
     let write = |g: &mut gba::Gba, value| {
         g.sys.write16(&mut g.cpu, data, value);
@@ -275,7 +284,7 @@ fn rtc_read_resumes_mid_byte_with_the_original_latch() {
     assert_eq!(nibble(g), 0);
     let state = snapshot(&core);
     assert_eq!(nibble(&mut core.machine), 4);
-    core.reset();
+    core.reset().unwrap();
     core.unserialize(&state).unwrap();
     assert_eq!(nibble(&mut core.machine), 4);
 }
@@ -284,9 +293,10 @@ fn rtc_read_resumes_mid_byte_with_the_original_latch() {
 fn rtc_restore_rejects_mismatched_hardware_and_stale_time_anchors() {
     let mut rom = [0; 256];
     rom[224..235].copy_from_slice(b"SIIRTC_V001");
-    let mut core = Core::load(Content::Bytes(&rom)).unwrap();
+    let load = Load::content(Content::Bytes(&rom));
+    let mut core = load.build::<Core>().unwrap();
     let before = snapshot(&core);
-    let mut invalid = Core::load(Content::Bytes(&rom)).unwrap();
+    let mut invalid = load.build::<Core>().unwrap();
     invalid
         .machine
         .sys

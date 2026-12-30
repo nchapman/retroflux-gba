@@ -185,7 +185,8 @@ mise run lab -- suite workload --suite gba --fast --json |
 
 Use Bash and keep the stream private: it contains local paths. Both tools
 recheck the same file, frame and JSON budgets, require GBA mode and default
-candidate options, and select exactly one file in an archive. The benchmark
+candidate options, and verify the exact exported archive member name
+and content identity. The benchmark
 preloads one route at a time and measures every recorded input from power-on
 without warmup. Reports use `suite/id`, not filenames. For performance against
 a reference use `bench:suite` separately.

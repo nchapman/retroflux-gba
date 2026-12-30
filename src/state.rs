@@ -20,11 +20,7 @@ const VERSION: u16 = 4;
 const HASH: usize = 32;
 const HEADER: usize = MAGIC.len() + u16::SIZE + HASH;
 
-pub(crate) trait Field {
-    fn size(&self) -> usize;
-    fn put(&self, out: &mut Writer<'_>) -> Result<(), CoreError>;
-    fn read_field(&mut self, input: &mut Reader<'_>) -> Result<(), CoreError>;
-}
+retroflux_state::state_fields!(pub(crate) Field, CoreError, fn size, put, read_field);
 
 // Keep each component's wire order in one place, next to its private fields.
 // Decode only into fresh power-on objects; omitted scratch buffers stay cold.
@@ -37,22 +33,6 @@ macro_rules! record {
     };
 }
 pub(crate) use record;
-
-macro_rules! scalar {
-    ($($ty:ty),+) => {$(
-        impl Field for $ty {
-            fn size(&self) -> usize { Self::SIZE }
-            fn put(&self, out: &mut Writer<'_>) -> Result<(), CoreError> {
-                Ok(out.write(self)?)
-            }
-            fn read_field(&mut self, input: &mut Reader<'_>) -> Result<(), CoreError> {
-                *self = input.read()?;
-                Ok(())
-            }
-        }
-    )+};
-}
-scalar!(bool, u8, i8, u16, u32, i32, u64, i64, u128, f32);
 
 // Only small hardware indices and byte offsets use host-sized integers.
 impl Field for usize {
@@ -85,62 +65,16 @@ impl<T: Field + Default> Field for Option<T> {
     }
 }
 
-impl<T: Field> Field for [T] {
-    fn size(&self) -> usize {
-        self.len() * self.first().map_or(0, Field::size)
-    }
-    fn put(&self, out: &mut Writer<'_>) -> Result<(), CoreError> {
-        for value in self {
-            value.put(out)?;
-        }
-        Ok(())
-    }
-    fn read_field(&mut self, input: &mut Reader<'_>) -> Result<(), CoreError> {
-        for value in self {
-            value.read_field(input)?;
-        }
-        Ok(())
-    }
-}
-
-// Arrays and preallocated sample/pixel vectors use the same slice codec.
-macro_rules! slice_fields {
-    () => {
-        fn size(&self) -> usize {
-            self.as_slice().size()
-        }
-        fn put(&self, out: &mut Writer<'_>) -> Result<(), CoreError> {
-            self.as_slice().put(out)
-        }
-        fn read_field(&mut self, input: &mut Reader<'_>) -> Result<(), CoreError> {
-            self.as_mut_slice().read_field(input)
-        }
-    };
-}
-
-impl<T: Field, const N: usize> Field for [T; N] {
-    slice_fields!();
-}
-
 impl Field for Vec<i32> {
-    slice_fields!();
+    retroflux_state::state_slice!(Field, CoreError, fn size, put, read_field; i32);
 }
 
 impl Field for Vec<u16> {
-    slice_fields!();
+    retroflux_state::state_slice!(Field, CoreError, fn size, put, read_field; u16);
 }
 
 impl Field for Vec<u8> {
-    fn size(&self) -> usize {
-        self.len()
-    }
-    fn put(&self, out: &mut Writer<'_>) -> Result<(), CoreError> {
-        Ok(out.bytes(self)?)
-    }
-    fn read_field(&mut self, input: &mut Reader<'_>) -> Result<(), CoreError> {
-        input.bytes_into(self)?;
-        Ok(())
-    }
+    retroflux_state::state_slice!(Field, CoreError, fn size, put, read_field; u8);
 }
 
 record!(([u32; 8], u32, u32) { 0, 1, 2 } skip { .. });

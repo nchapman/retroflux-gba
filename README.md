@@ -87,10 +87,12 @@ accuracy or cover clock-dependent gameplay. The earlier [F-Zero investigation](P
 does not exempt shared routes from audio comparison.
 
 The [machine](src/gba/mod.rs) uses [checked CPU decoders](src/arm/).
-`src/lib.rs` adapts it to the [Retroflux SDK](https://github.com/nchapman/retroflux/blob/655818ac76ba708111c8a20aeb2397050bbb9985/CORE_SDK.md),
-and `libretro/` exports the same implementation. Compared with v0.2.1,
-v0.3.0 uses the [shared low-pass filter](docs/quality.md#low-pass-comparison)
-and pins the SDK and Lab to `655818a`.
+`src/lib.rs` adapts it to the [Retroflux SDK](https://github.com/nchapman/retroflux/blob/7a420b039e894439bbb07da92de230f6a24feb1a/CORE_SDK.md),
+and `libretro/` exports the same implementation. Both use a fixed 240×160
+RGB565 display and the [shared low-pass filter](docs/quality.md#low-pass-comparison).
+Native hosts can pass `Load::content(Content::Bytes(&rom)).options(&choices)`
+to `NativeSession::<Core>::load`. Startup choices are applied before the
+first frame and do not count as live option changes.
 
 Run `mise run lab -- suite list` to see gameplay suites. The first Lab run
 builds the pinned revision with Cargo and caches it across projects.
