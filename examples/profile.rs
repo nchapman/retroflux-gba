@@ -3,7 +3,7 @@
 
 use native_retroflux_gba::Core;
 use retroflux_recording::Frame;
-use retroflux_sdk::{Content, CoreError, Step};
+use retroflux_sdk::{Content, CoreError};
 use retroflux_test_host::profile as worker;
 use retroflux_test_host::{
     CountingHost, TestHost, bench,
@@ -19,32 +19,13 @@ const LIMITS: Limits = Limits {
     max_content: 64 * 1024 * 1024,
     max_frames: 750_000,
 };
-const MAX_SAFE: u64 = (1 << 53) - 1;
-
 type Replay = CountingHost<Core>;
-
-fn prepare<'a>(
-    replay: &'a mut Replay,
-    input: &'a mut Frame,
-) -> impl FnMut() -> Result<(), CoreError> + 'a {
-    let (session, services) = replay.parts_with_input(input);
-    let mut host = std::hint::black_box(services);
-    move || {
-        if session.step(&mut host)? != Step::Continue {
-            return Err("unexpected core shutdown during profiling".into());
-        }
-        Ok(())
-    }
-}
 
 // Lab retains only stacks rooted at this symbol. Keep loading, pre-roll and
 // digest verification out of it, even on repeated replays of a short window.
 #[inline(never)]
 fn profile_window(replay: &mut Replay, frames: &[Frame]) -> Result<(), CoreError> {
-    for mut input in frames.iter().copied() {
-        prepare(replay, &mut input)()?;
-    }
-    Ok(())
+    std::hint::black_box(worker::advance(replay, frames))
 }
 
 fn sample(
@@ -67,9 +48,7 @@ fn sample(
     let window = worker::window(first, count, script.len())?;
     worker::sample(input, out, repeat, window.end, |_| {
         let mut replay = TestHost::<Core>::load_counting(Content::Bytes(&rom))?;
-        for mut frame in script[..window.start].iter().copied() {
-            prepare(&mut replay, &mut frame)()?;
-        }
+        worker::advance(&mut replay, &script[..window.start])?;
         profile_window(&mut replay, &script[window.clone()])
     })
 }
@@ -80,43 +59,19 @@ fn observe(
     window: Range<usize>,
 ) -> Result<Value, CoreError> {
     let mut replay = TestHost::<Core>::load_counting(content)?;
+    worker::advance(&mut replay, &script[..window.start])?;
+    let frames = &script[window];
     #[cfg(not(feature = "profile"))]
-    let mut times = Vec::with_capacity(window.len());
+    return Ok(json!({"ns": worker::timings(&mut replay, frames)?}));
     #[cfg(feature = "profile")]
-    let mut series = std::collections::BTreeMap::new();
-    for (index, mut input) in script[..window.end].iter().copied().enumerate() {
-        let mut step = prepare(&mut replay, &mut input);
-        if index < window.start {
-            step()?;
-            continue;
-        }
-        #[cfg(not(feature = "profile"))]
-        {
-            let start = std::time::Instant::now();
-            step()?;
-            let ns = start.elapsed().as_nanos().max(1);
-            if ns > MAX_SAFE.into() {
-                return Err("step time exceeds Lab safe integer range".into());
-            }
-            times.push(ns as u64);
-        }
-        #[cfg(feature = "profile")]
-        {
-            let (result, counts) = native_retroflux_gba::profile::capture(step);
-            result?;
-            for (name, count) in counts {
-                if count > MAX_SAFE {
-                    return Err("counter exceeds Lab safe integer range".into());
-                }
-                series.entry(name).or_insert_with(Vec::new).push(count);
-            }
-        }
+    {
+        let series = worker::counters(&mut replay, frames, worker::MAX_CELLS, |session, host| {
+            let (step, counts) = native_retroflux_gba::profile::capture(|| session.step(host));
+            // Consume the opaque iterator before the step's host borrow ends.
+            Ok((step?, counts.collect::<Vec<_>>()))
+        })?;
+        Ok(json!({"counters": series}))
     }
-    #[cfg(not(feature = "profile"))]
-    let row = json!({"ns": times});
-    #[cfg(feature = "profile")]
-    let row = json!({"counters": series});
-    Ok(row)
 }
 
 fn run(
@@ -151,30 +106,19 @@ fn run(
 
 fn main() -> Result<(), CoreError> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let (first, count) = match args.as_slice() {
-        [mode, kind, start, first, times, repeat, rest @ ..]
-            if mode == "--mode"
-                && kind == "sample"
-                && start == "--first"
-                && times == "--repeat" =>
-        {
-            let count = match rest {
-                [] => None,
-                [flag, count] if flag == "--frames" => Some(count.parse()?),
-                _ => return Err("expected optional --frames COUNT".into()),
-            };
-            return sample(
-                first.parse()?,
-                count,
-                repeat.parse()?,
-                io::stdin().lock(),
-                io::stdout().lock(),
-            );
-        }
-        [first] => (first.parse()?, None),
-        [first, count] => (first.parse()?, Some(count.parse()?)),
-        _ => return Err("usage: profile FIRST [FRAMES] < workload.json".into()),
-    };
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    // GBA also permits direct sampling in an instrumented build to verify
+    // replay boundaries. Lab uses the separate uninstrumented symbol build.
+    let (first, count, repeat) = worker::positional(&args, false)?;
+    if let Some(repeat) = repeat {
+        return sample(
+            first,
+            count,
+            repeat,
+            io::stdin().lock(),
+            io::stdout().lock(),
+        );
+    }
     run(first, count, io::stdin().lock(), io::stdout().lock())
 }
 
