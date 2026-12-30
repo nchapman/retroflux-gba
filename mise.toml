@@ -76,15 +76,15 @@ run = "cargo llvm-cov --locked --fail-under-lines 90 -p retroflux-gba --lib --te
 
 [tasks.profile]
 description = "Capture native GBA timings, counters, optional samples and paired comparisons"
-run = "sh tools/lab.sh profile capture --protocol positional --drilldowns tools/profile-drilldowns.json"
+run = "sh tools/lab.sh profile capture --source examples/archive/mod.rs --protocol positional --drilldowns tools/profile-drilldowns.json"
 
 [tasks."profile:compare"]
 description = "Alternate a trusted --base REV and the worktree on identical GBA windows"
-run = "sh tools/lab.sh profile capture --protocol positional --drilldowns tools/profile-drilldowns.json --compare"
+run = "sh tools/lab.sh profile capture --source examples/archive/mod.rs --protocol positional --drilldowns tools/profile-drilldowns.json --compare"
 
 [tasks."bench:compare"]
 description = "Compare native probes or verified workload frames against a trusted Git revision"
-run = "sh tools/lab.sh bench-compare"
+run = "sh tools/lab.sh bench-compare --source examples/archive/mod.rs"
 
 [tasks.lint]
 description = "Require the shared emulator lints on all targets and features"

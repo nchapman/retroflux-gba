@@ -1,4 +1,6 @@
 //! Native SDK throughput, not a hardware correctness test. See `mise run bench:compare`.
+mod archive;
+
 use native_retroflux_gba::Core;
 use retroflux_sdk::{Content, CoreError};
 use retroflux_test_host::{
@@ -84,7 +86,7 @@ fn selection(input: impl Read) -> Result<Vec<Route>, CoreError> {
 }
 
 fn replay(row: &Route) -> Result<Report, CoreError> {
-    let (rom, frames) = row.load(|path| retroflux_libretro::read_archive_member(path, &[]))?;
+    let (rom, frames) = row.load(|path| archive::read(path, LIMITS.max_content))?;
     let name = format!("{}/{}", row.suite, row.id);
     bench::run::<Core>(&name, Content::Bytes(&rom), Inputs::Replay(&frames))
 }

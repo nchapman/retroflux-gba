@@ -1,6 +1,8 @@
 //! Native frame timings (normal build) or work counters (profile build).
 //! Use the mise task to join these passes into a Lab capture.
 
+mod archive;
+
 use native_retroflux_gba::Core;
 use retroflux_core::{Host, Session};
 use retroflux_recording::Frame;
@@ -102,7 +104,7 @@ fn sample(
     if row.mode != "gba" {
         return Err("expected GBA workload".into());
     }
-    let (rom, script) = row.load(|path| retroflux_libretro::read_archive_member(path, &[]))?;
+    let (rom, script) = row.load(|path| archive::read(path, LIMITS.max_content))?;
     let window = interval(first, count, script.len())?;
     writeln!(out, "READY")?;
     out.flush()?;
@@ -181,7 +183,7 @@ fn run(
         interval(first, count, row.frames as usize)?;
     }
     for row in routes {
-        let (rom, script) = row.load(|path| retroflux_libretro::read_archive_member(path, &[]))?;
+        let (rom, script) = row.load(|path| archive::read(path, LIMITS.max_content))?;
         let content = Content::Bytes(&rom);
         let name = format!("{}/{}", row.suite, row.id);
         let window = interval(first, count, script.len())?;

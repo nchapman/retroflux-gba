@@ -1,5 +1,7 @@
 //! Read a complete, private acceptance workload from pinned Lab.
 
+mod archive;
+
 use native_retroflux_gba::{
     Core,
     registers::{Rows, capture},
@@ -43,7 +45,7 @@ fn workload(input: impl Read) -> Result<Vec<Route>, CoreError> {
 }
 
 fn replay(row: &Route) -> Result<Rows, CoreError> {
-    let (rom, mut movie) = row.open(|path| retroflux_libretro::read_archive_member(path, &[]))?;
+    let (rom, mut movie) = row.open(|path| archive::read(path, LIMITS.max_content))?;
     let mut session = NativeSession::<Core>::load(Content::Bytes(&rom))?;
     let mut video = VideoCount::default();
     let mut audio = AudioCount::default();
