@@ -8,10 +8,10 @@ use retroflux_test_host::{
 use std::io::{self, Read};
 
 const LIMITS: Limits = Limits {
-    max_json: 256 * 1024,
+    max_json: 512 * 1024,
     max_file: 64 * 1024 * 1024,
     max_content: 64 * 1024 * 1024,
-    max_frames: 500_000,
+    max_frames: 750_000,
 };
 
 fn cartridge(code: &[u32]) -> Vec<u8> {
@@ -84,7 +84,7 @@ fn selection(input: impl Read) -> Result<Vec<Route>, CoreError> {
 }
 
 fn replay(row: &Route) -> Result<Report, CoreError> {
-    let (rom, frames) = row.load(|path| retroflux_libretro::read_zip_member(path, &[]))?;
+    let (rom, frames) = row.load(|path| retroflux_libretro::read_archive_member(path, &[]))?;
     let name = format!("{}/{}", row.suite, row.id);
     bench::run::<Core>(&name, Content::Bytes(&rom), Inputs::Replay(&frames))
 }

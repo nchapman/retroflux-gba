@@ -16,28 +16,34 @@ use serde_json::{Value, json};
 use std::io::{self, Read, Write};
 
 const PROJECT: &str = env!("CARGO_PKG_NAME");
-const PLAN: &str = include_str!("../suites/gameplay/acceptance/gba.json");
+const PLANS: &[(&str, &str, &str)] = &[
+    (
+        "gba",
+        "gba",
+        include_str!("../suites/gameplay/acceptance/gba.json"),
+    ),
+    (
+        "shared-gba",
+        "gba",
+        include_str!("../suites/gameplay/acceptance/shared-gba.json"),
+    ),
+];
 const RANGES: [[u32; 2]; 1] = [[0x04000000, 0x040003ff]];
 const LIMITS: Limits = Limits {
-    max_json: 256 * 1024,
+    max_json: 512 * 1024,
     max_file: 64 * 1024 * 1024,
     max_content: 64 * 1024 * 1024,
-    max_frames: 500_000,
+    max_frames: 750_000,
 };
 
 fn workload(input: impl Read) -> Result<Vec<Route>, CoreError> {
     let routes = workload::read(input, PROJECT, LIMITS)?;
-    workload::require_complete(
-        &routes,
-        "acceptance",
-        &[("gba", "gba", PLAN)],
-        LIMITS.max_frames,
-    )?;
+    workload::require_complete(&routes, "acceptance", PLANS, LIMITS.max_frames)?;
     Ok(routes)
 }
 
 fn replay(row: &Route) -> Result<Rows, CoreError> {
-    let (rom, mut movie) = row.open(|path| retroflux_libretro::read_zip_member(path, &[]))?;
+    let (rom, mut movie) = row.open(|path| retroflux_libretro::read_archive_member(path, &[]))?;
     let mut session = NativeSession::<Core>::load(Content::Bytes(&rom))?;
     let mut video = VideoCount::default();
     let mut audio = AudioCount::default();

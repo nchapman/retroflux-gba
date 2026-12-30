@@ -78,10 +78,10 @@ the [native runner](../examples/registers.rs). It rechecks input identities
 and plays every step from a fresh load using SDK defaults. No reference,
 new recordings, external saves or decision server. Keep reports private:
 they include case and input identities. Use only successful output. The
-runner rejects incomplete rosters, option overrides, workloads over 256 KiB
-and groups over 500,000 steps. Use trusted, immutable files: the runner
+runner rejects incomplete rosters, option overrides, workloads over 512 KiB
+and groups over 750,000 steps. Use trusted, immutable files: the runner
 preflights file sizes (64 MiB each) and limits expanded content to 64 MiB.
-The core still rejects cartridges larger than its 32 MiB window. Lab's ZIP
+The core still rejects cartridges larger than its 32 MiB window. Lab's archive
 and recording readers reopen paths; don't modify inputs during verification
 or replay.
 
@@ -185,7 +185,7 @@ mise run lab -- suite workload --suite gba --fast --json |
 
 Use Bash and keep the stream private: it contains local paths. Both tools
 recheck the same file, frame and JSON budgets, require GBA mode and default
-candidate options, and select exactly one file in a ZIP. The benchmark
+candidate options, and select exactly one file in an archive. The benchmark
 preloads one route at a time and measures every recorded input from power-on
 without warmup. Reports use `suite/id`, not filenames. For performance against
 a reference use `bench:suite` separately.
@@ -199,7 +199,7 @@ Lab’s `profile capture` with the GBA example’s positional window protocol an
 for the pinned Lab. For example, measure 120 frames starting at frame 1501:
 
 ```sh
-mise run profile -- --case sonic-advance --first 1501 --frames 120 \
+mise run profile -- --suite gba --case sonic-advance --first 1501 --frames 120 \
     --output target/profiles/sonic
 mise run lab -- profile explain --input target/profiles/sonic/capture.json \
     --counter cpu.thumb.dispatch
@@ -208,7 +208,7 @@ mise run lab -- profile explain --input target/profiles/sonic/capture.json \
 `--output` now names a **new directory**, not a JSON file. Lab writes
 `capture.json`, `report.json`, `report.md` and `index.html` there. Without
 `--output` Lab chooses a directory under `target/profiles`. Keep captures
-and reports private. Omit `--case` for the acceptance suite, or use `--fast`
+and reports private. Omit `--case` for the selected suite, or use `--fast`
 for the fast subset. Windows are one-based, default to the entire recording
 and must fit every selected case. Use `--trials` to change the default three
 timing runs. Shorten the interval or select fewer routes if a capture exceeds
@@ -225,9 +225,9 @@ comparison, recording generator or parity gate.
 ### Sample or compare a window
 
 ```sh
-mise run profile -- --case sonic-advance --first 1501 --frames 120 \
+mise run profile -- --suite gba --case sonic-advance --first 1501 --frames 120 \
     --sample --repeat 30 --output target/profiles/sonic-stacks
-mise run profile:compare -- --base HEAD --case sonic-advance --first 1501 \
+mise run profile:compare -- --base HEAD --suite gba --case sonic-advance --first 1501 \
     --frames 120 --trials 8 --output target/profiles/sonic-pair
 ```
 

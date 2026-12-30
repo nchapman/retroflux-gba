@@ -2,8 +2,8 @@
 
 Build a deterministic Rust Game Boy Advance. Target the [pinned mGBA build](retroflux.toml)
 with external BIOS use disabled and no frame skipping. Start with one reviewed
-power-on route, Sonic Advance, then match all **50 frozen games (148,680
-frames)**. A reference self-match is not candidate parity.
+power-on route, Sonic Advance, then match all 150 routes across `gba` and
+`shared-gba`. A reference self-match is not candidate parity.
 
 ## Boundaries
 
@@ -54,7 +54,7 @@ libretro → SDK adapter ─────┴─ Machine: power, reset, frame step
 ## What the oracle changes
 
 These are constraints of the pinned [mGBA 0.10.5 libretro build](suites/gameplay/README.md),
-not claims about every GBA. All 50 lock entries share one effective option
+not claims about every GBA. All 50 original `gba` entries share one effective option
 map. External BIOS, frameskip, Game Boy Player forcing and the audio low-pass
 filter are off. Idle optimization is `Remove Known`. Don't start by adding a
 loop skipper: first reproduce the visible behavior with ordinary execution.
@@ -73,7 +73,7 @@ stereo frame counts: 80 on step 1, 545 on steps 2–8, 546 on steps 9–10 and
 32,448 total through step 60. Test counts before amplitudes, then require
 exact samples. These are regression observations, not a hard-coded schedule.
 
-**Game Pak coverage.** The frozen images span 4, 8 and 16 MiB. An inventory of
+**Game Pak coverage.** The original `gba` images span 4, 8 and 16 MiB. An inventory of
 word-aligned save-library markers found 26 EEPROM-only, 7 SRAM-only,
 5 Flash-only, one with all three and 11 without a recognized marker.
 These are leads, not device verdicts. Confirm with transactions and
@@ -94,7 +94,7 @@ independent synthetic fixtures; no marker does not imply no backup storage.
    checkpoint at 1,620 and the endpoint at 1,920. Add tile, sprite, blending,
    sound and cartridge behavior against specific failing tests. Don't wait
    for a complete instruction set or every graphics mode to start comparing.
-4. **Broaden coverage.** Run the fast set after each fix, then all 50. Group
+4. **Broaden coverage.** Run the fast set after each fix, then all 150. Group
    failures by the earliest observable disagreement. Add reset and restore
    tests at pending DMA, IRQ and audio boundaries before optimizing.
 
@@ -227,7 +227,7 @@ preset and SGB border options don't apply to this GBA-only core.
 
 Lab reuses the frozen inputs. Run `mise run verify:full` for all gates below.
 To run individually, after rebuilding and running `mise run doctor`, run
-both checks in addition to power-on `verify`:
+both checks on `gba` in addition to power-on `verify` across both suites:
 
 ```sh
 mise run lab -- --local retroflux.local.toml suite transitions --suite gba
@@ -267,7 +267,7 @@ validates a separate machine before committing. A rejected snapshot leaves the
 SDK and [libretro export](libretro/src/tests.rs) playable with unchanged machine
 state, save RAM and RTC. A frontend may still close a session on rejection.
 
-**Last verified baseline:** every frozen case matched from cold load to
+**Last verified baseline:** all 50 original `gba` cases matched from cold load to
 its expected endpoint on video, audio, AV and shutdown with no blockers.
 Require ROM-free checks, native/export parity, reset, restore and persistence
 checks separately. Report the build, lock digest, coverage gaps and failures.

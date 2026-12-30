@@ -26,6 +26,13 @@ pins = "suites/gameplay/acceptance/gba.sha256"
 # Frozen routes that write non-erased battery bytes on the reference.
 saves = { minimum_routes = 29 }
 
+[suites.shared-gba]
+mode = "gba"
+group = "acceptance"
+plan = "suites/gameplay/acceptance/shared-gba.json"
+workspace = "gameplay/shared-gba"
+pins = "suites/gameplay/acceptance/shared-gba.sha256"
+
 [suites.tas-gba]
 mode = "gba"
 group = "diagnostics"

@@ -14,10 +14,10 @@ use std::io::{self, BufRead, Read, Write};
 use std::ops::Range;
 
 const LIMITS: Limits = Limits {
-    max_json: 256 * 1024,
+    max_json: 512 * 1024,
     max_file: 64 * 1024 * 1024,
     max_content: 64 * 1024 * 1024,
-    max_frames: 500_000,
+    max_frames: 750_000,
 };
 const MAX_SAFE: u64 = (1 << 53) - 1;
 
@@ -102,7 +102,7 @@ fn sample(
     if row.mode != "gba" {
         return Err("expected GBA workload".into());
     }
-    let (rom, script) = row.load(|path| retroflux_libretro::read_zip_member(path, &[]))?;
+    let (rom, script) = row.load(|path| retroflux_libretro::read_archive_member(path, &[]))?;
     let window = interval(first, count, script.len())?;
     writeln!(out, "READY")?;
     out.flush()?;
@@ -181,7 +181,7 @@ fn run(
         interval(first, count, row.frames as usize)?;
     }
     for row in routes {
-        let (rom, script) = row.load(|path| retroflux_libretro::read_zip_member(path, &[]))?;
+        let (rom, script) = row.load(|path| retroflux_libretro::read_archive_member(path, &[]))?;
         let content = Content::Bytes(&rom);
         let name = format!("{}/{}", row.suite, row.id);
         let window = interval(first, count, script.len())?;

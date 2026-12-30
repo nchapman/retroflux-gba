@@ -22,7 +22,7 @@ The synthetic bitmap probe reported 240×160, about 59.73 Hz and 32,768 Hz
 stereo. Two cold instances matched 120 frames; setting only the second to
 frameskip 1 changed pixel (0,0) at frame 2. Neither test establishes game parity.
 
-## Baseline
+## Original `gba` baseline
 
 The [GBA acceptance plan](acceptance/gba.json) has 50 reviewed AI routes
 (148,680 frames). The expanded lock retains all 29 original entries unchanged
@@ -32,6 +32,48 @@ Lab's power-on previews replaced divergent checkpoint previews where needed.
 Some routes continued an earlier AI recording with `playtest --prefix-input`.
 The [presets](presets/gba.json) describe new trials, not a way to recover the
 exact frozen recordings. Keep the originals. Never substitute fresh trials.
+
+## Shared gameplay
+
+`mise run verify` rebuilds the candidate and checks **150 acceptance cases**:
+`gba` plus [**shared-gba**](acceptance/shared-gba.json) (100 reviewed gameplay
+routes, 512,765 steps). These are not neutral boots. Earlier parity results
+cover only `gba`. The fast pilot is for triage, not a substitute for the
+full gate. Always specify both IDs because case names can repeat:
+
+```sh
+mise run build:export &&
+  mise run lab -- --local retroflux.local.toml suite run --suite shared-gba --case sonic-advance
+```
+
+Lab exits 0 for a match, 1 for differences and 2 for a blocked run.
+Report differences without changing the recordings or pins.
+
+### Restore on a new checkout
+
+Configure trusted paths in `retroflux.local.toml` and set `ROM_LIBRARY` to
+an absolute path to the exact cartridge library. From the port root, create
+a **new** ignored workspace. Copy the recordings (do not symlink them) and
+approved review from the sibling checkout. Only `roms/` is a link.
+
+```sh
+(
+  set -eu
+  src=../retroflux/regressions/gba
+  work=.retroflux/gameplay/shared-gba
+  mkdir -p .retroflux/gameplay
+  mkdir "$work"
+  cp -RL "$src/recordings" "$work/recordings"
+  cp "$src/baseline.json" "$work/review.json"
+  ln -s "${ROM_LIBRARY:?set the exact library path}" "$work/roms"
+  mise run lab -- --local retroflux.local.toml suite freeze --suite shared-gba
+)
+```
+
+Project freeze enforces the [approved lock digest](acceptance/shared-gba.sha256)
+(`--expect-lock-sha256`). If restoration fails, check the inputs and reference
+build; never repin or generate replacement trials. Restore the other suites
+separately before running `mise run doctor`.
 
 ## Record and compare
 
@@ -59,7 +101,7 @@ mise run verify:full
 `verify:full` rebuilds the export and runs the following gates in order:
 `doctor` checks acceptance artifacts without executing the cores. `verify`
 tests the candidate, not mGBA against itself. The [transition and save
-checks](../../PLAN.md#lifecycle-gates) then exercise reset, snapshot replay
+checks](../../PLAN.md#lifecycle-gates) then exercise `gba` reset, snapshot replay
 and battery persistence. Use the release export at the configured path.
 Report unsupported modes or unstable observations as blocked.
 

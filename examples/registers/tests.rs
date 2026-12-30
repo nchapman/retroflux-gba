@@ -26,14 +26,19 @@ fn fixture(dir: &Path) -> Value {
     writer.push(last).unwrap();
     writer.publish(2, |_| Ok(())).unwrap();
     let movie = Replay::open(&recording).unwrap();
-    let plan: Value = serde_json::from_str(PLAN).unwrap();
-    let cases:Vec<_> = plan["cases"].as_array().unwrap().iter().map(|case|json!({
-        "suite":"gba", "group":"acceptance", "mode":"gba", "id":case["id"],
-        "content":content, "zip_member":null, "content_id":blake3::Hash::from(id).to_string(),
-        "recording":recording,"encoding":movie.encoding(),
-        "recording_checksum":blake3::Hash::from(movie.checksum()).to_string(),
-        "frames":movie.frames(), "candidate_options":[], "reference_options":{}
-    })).collect();
+    let mut cases = Vec::new();
+    for &(suite, mode, plan) in PLANS {
+        let plan: Value = serde_json::from_str(plan).unwrap();
+        for case in plan["cases"].as_array().unwrap() {
+            cases.push(json!({
+                "suite":suite, "group":"acceptance", "mode":mode, "id":case["id"],
+                "content":content, "zip_member":null, "content_id":blake3::Hash::from(id).to_string(),
+                "recording":recording,"encoding":movie.encoding(),
+                "recording_checksum":blake3::Hash::from(movie.checksum()).to_string(),
+                "frames":movie.frames(), "candidate_options":[], "reference_options":{}
+            }));
+        }
+    }
     json!({"schema":"retroflux.workload.v1","project":PROJECT,"cases":cases})
 }
 
@@ -44,7 +49,7 @@ fn final_input_reaches_each_machine_and_combined_totals_omit_paths() {
     let report = report(input.as_bytes()).unwrap();
     assert!(!report.to_string().contains("fixture."));
     let routes = report["routes"].as_array().unwrap();
-    assert_eq!(routes.len(), 50);
+    assert_eq!(routes.len(), 150);
     let reads = |entry: &Value| {
         entry["registers"]
             .as_array()
@@ -86,7 +91,7 @@ fn rejects_partial_duplicate_and_unsupported_workloads() {
         ("group", json!("diagnostics")),
         ("mode", json!("unknown")),
         ("frames", json!(0)),
-        ("frames", json!(500_000)),
+        ("frames", json!(LIMITS.max_frames)),
         ("candidate_options", json!(["other=1"])),
     ] {
         let mut bad = data.clone();

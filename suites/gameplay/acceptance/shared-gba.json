@@ -1,0 +1,1310 @@
+{
+  "version": 1,
+  "reference_options": [
+    "mgba_use_bios=OFF",
+    "mgba_frameskip=0"
+  ],
+  "cases": [
+    {
+      "id": "sonic-advance",
+      "content": "roms/Sonic Advance (USA) (En,Ja).gba.zst",
+      "recording": "recordings/sonic-advance.rfr",
+      "goal": "Move along the starting ground, collect nearby rings to stay alive, and jump or use your special move to keep interacting with the stage.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3960,
+          "label": "Sonic has collected three rings and is running down the sandy slope by a red spring."
+        }
+      ],
+      "fast": true
+    },
+    {
+      "id": "gradius-galaxies",
+      "content": "roms/Gradius Galaxies (USA).gba.zst",
+      "recording": "recordings/gradius-galaxies.rfr",
+      "goal": "Stay alive and keep control: move your ship with the D-pad, fire with b!, and grab capsules to power up.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2664,
+          "label": "The ship fires across the starfield at a red enemy."
+        }
+      ]
+    },
+    {
+      "id": "final-fight-one",
+      "content": "roms/Final Fight One (USA).gba.zst",
+      "recording": "recordings/final-fight-one.rfr",
+      "goal": "Stay alive nearby: walk up and down the opening street, keep moving, and strike the first approaching thugs to drive them back.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2701,
+          "label": "Guy throws a punch at two enemies by the doorway."
+        }
+      ]
+    },
+    {
+      "id": "mario-kart-super-circuit",
+      "content": "roms/Mario Kart - Super Circuit (USA).gba.zst",
+      "recording": "recordings/mario-kart-super-circuit.rfr",
+      "goal": "Stay on the track by steering around turns, keeping the kart moving and avoiding walls, racers, and obstacles.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1998,
+          "label": "Bowser drives off the track onto the grass."
+        }
+      ]
+    },
+    {
+      "id": "tetris-worlds",
+      "content": "roms/Tetris Worlds (USA).gba.zst",
+      "recording": "recordings/tetris-worlds.rfr",
+      "goal": "Fill and clear complete horizontal rows while keeping the stack low; stay alive by fitting the next falling piece into a gap.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4704,
+          "label": "A purple T piece sits atop the stack as a red piece descends."
+        }
+      ]
+    },
+    {
+      "id": "wario-land-4",
+      "content": "roms/Wario Land 4 (USA, Europe).gba.zst",
+      "recording": "recordings/wario-land-4.rfr",
+      "goal": "Move along the visible corridor with left or right and use b! on the visible blocks just ahead to bash them, keeping a safe gap from enemies and hazards.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4551,
+          "label": "Wario moves left into the low passage beneath the enemy."
+        }
+      ]
+    },
+    {
+      "id": "super-street-fighter-ii-turbo-revival",
+      "content": "roms/Super Street Fighter II Turbo - Revival (USA).gba.zst",
+      "recording": "recordings/super-street-fighter-ii-turbo-revival.rfr",
+      "goal": "Keeping control of the fight. Stay alive and keep interacting: block when the enemy is close, back off to a safe distance, and poke with attacks when it is safe.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2849,
+          "label": "Ryu throws a high kick toward his opponent."
+        }
+      ]
+    },
+    {
+      "id": "pac-man-collection",
+      "content": "roms/Pac-Man Collection (USA).gba.zst",
+      "recording": "recordings/pac-man-collection.rfr",
+      "goal": "Stay alive by eating visible dots along the open maze paths and steering away from approaching ghosts.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2072,
+          "label": "Pac-Man moves along the bottom corridor below the pink ghost."
+        }
+      ]
+    },
+    {
+      "id": "metal-slug-advance",
+      "content": "roms/Metal Slug Advance (USA).gba.zst",
+      "recording": "recordings/metal-slug-advance.rfr",
+      "goal": "Stay alive by moving and jumping away from enemies while firing to clear a path; interact with objects and rescue nearby prisoners to earn supplies for survival, not to win or finish the game.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3071,
+          "label": "The soldier jumps toward the right ledge above an enemy."
+        }
+      ]
+    },
+    {
+      "id": "pokemon-pinball-ruby-sapphire",
+      "content": "roms/Pokemon Pinball - Ruby & Sapphire (USA).gba.zst",
+      "recording": "recordings/pokemon-pinball-ruby-sapphire.rfr",
+      "goal": "Launch the ball from the plunger and keep it in play by flipping the lower flippers, then use tilts and field features to collect points and start catch modes.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3996,
+          "label": "The Poké Ball rolls along the upper left ramp."
+        }
+      ]
+    },
+    {
+      "id": "super-mario-advance-2-super-mario-world",
+      "content": "roms/Super Mario Advance 2 - Super Mario World (USA, Australia).gba.zst",
+      "recording": "recordings/super-mario-advance-2-super-mario-world.rfr",
+      "goal": "Enter a course and jump past enemies and blocks.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4836,
+          "label": "Mario is airborne over a row of Koopas near the yellow blocks."
+        }
+      ]
+    },
+    {
+      "id": "iridion-3d",
+      "content": "roms/Iridion 3D (USA, Europe).gba.zst",
+      "recording": "recordings/iridion-3d.rfr",
+      "goal": "Stay alive by steering your ship among the oncoming formations and firing continuously; hitting enemies clears nearby threats and opens space to dodge.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2701,
+          "label": "The ship banks toward the left wall of the tunnel."
+        }
+      ]
+    },
+    {
+      "id": "double-dragon-advance",
+      "content": "roms/Double Dragon Advance (USA).gba.zst",
+      "recording": "recordings/double-dragon-advance.rfr",
+      "goal": "Stay alive in the first stage: walk toward the visible thugs, keep moving, block or jump away, and hit someone or pick up a nearby weapon.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2775,
+          "label": "A high kick connects with an airborne opponent."
+        }
+      ]
+    },
+    {
+      "id": "f-zero-maximum-velocity",
+      "content": "roms/F-Zero - Maximum Velocity (USA, Europe).gba.zst",
+      "recording": "recordings/f-zero-maximum-velocity.rfr",
+      "goal": "Keep the machine moving and steer around the course: hold a! to accelerate, tap b! to brake, turn with left,right, and use down near landings. Stay on the track; just surviving and steering is the goal.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2553,
+          "label": "The purple racer speeds down the straight behind two rivals."
+        }
+      ]
+    },
+    {
+      "id": "mr-driller-2",
+      "content": "roms/Mr. Driller 2 (USA).gba.zst",
+      "recording": "recordings/mr-driller-2.rfr",
+      "goal": "Dig down through the colored blocks and collect air.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 6580,
+          "label": "The driller has dug down to a depth of 225 through the colored blocks."
+        }
+      ]
+    },
+    {
+      "id": "kirby-nightmare-in-dream-land",
+      "content": "roms/Kirby - Nightmare in Dream Land (USA).gba.zst",
+      "recording": "recordings/kirby-nightmare-in-dream-land.rfr",
+      "goal": "Advance to the right and jump or attack to get past obstacles and enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2160,
+          "label": "Kirby is airborne above an enemy approaching the star door."
+        }
+      ]
+    },
+    {
+      "id": "tekken-advance",
+      "content": "roms/Tekken Advance (USA).gba.zst",
+      "recording": "recordings/tekken-advance.rfr",
+      "goal": "Choose Arcade or Survival to enter a match, then keep your health bar alive by retreating, guarding, or sidestepping while near the opponent so you can attack back.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3145,
+          "label": "Hwoarang knocks Xiaoyu into the air with a low kick."
+        }
+      ]
+    },
+    {
+      "id": "super-monkey-ball-jr",
+      "content": "roms/Super Monkey Ball Jr. (USA).gba.zst",
+      "recording": "recordings/super-monkey-ball-jr.rfr",
+      "goal": "Roll the ball toward the goal or collect bananas.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2508,
+          "label": "The ball rolls through the goal on Floor 1."
+        }
+      ]
+    },
+    {
+      "id": "gunstar-super-heroes",
+      "content": "roms/Gunstar Super Heroes (USA).gba.zst",
+      "recording": "recordings/gunstar-super-heroes.rfr",
+      "goal": "Stay alive: keep moving sideways and shoot nearby enemies before your life meter empties. Pick up dropped items with down+b!.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3552,
+          "label": "The player fires a stream of shots to the left beneath hovering robots."
+        }
+      ]
+    },
+    {
+      "id": "rayman-advance",
+      "content": "roms/Rayman Advance (USA) (En,Fr,De,Es,It).gba.zst",
+      "recording": "recordings/rayman-advance.rfr",
+      "goal": "Run right and jump onto higher platforms.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5605,
+          "label": "Rayman has reached the far right of the clearing with eleven blue orbs collected."
+        }
+      ]
+    },
+    {
+      "id": "r-type-iii-the-third-lightning",
+      "content": "roms/R-Type III - The Third Lightning (USA).gba.zst",
+      "recording": "recordings/r-type-iii-the-third-lightning.rfr",
+      "goal": "Stay in the scrolling space lane, dodge visible bullets and walls with the d-pad, and keep firing forward at nearby enemies to clear a safe path.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2849,
+          "label": "The fighter moves to the right edge beneath a formation of enemy ships."
+        }
+      ]
+    },
+    {
+      "id": "astro-boy-omega-factor",
+      "content": "roms/Astro Boy - Omega Factor (USA) (En,Ja,Fr,De,Es,It).gba.zst",
+      "recording": "recordings/astro-boy-omega-factor.rfr",
+      "goal": "Stay alive in the nearby visible opening area: move along the short lane, face an approaching enemy, then punch, jump, or dash away to keep control and avoid damage.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3071,
+          "label": "Astro strikes a robot in a blue flash."
+        }
+      ]
+    },
+    {
+      "id": "moto-racer-advance",
+      "content": "roms/Moto Racer Advance (USA) (En,Fr,De,Es,It).gba.zst",
+      "recording": "recordings/moto-racer-advance.rfr",
+      "goal": "Keep the bike upright and moving on the visible track just ahead; steer around obstacles and other riders while keeping control, rather than trying to win or finish the race.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2516,
+          "label": "The rider leans right on the dirt track beside the rocks."
+        }
+      ]
+    },
+    {
+      "id": "puyo-pop",
+      "content": "roms/Puyo Pop (USA) (En,Ja).gba.zst",
+      "recording": "recordings/puyo-pop.rfr",
+      "goal": "Keep the stack low and stay alive by placing colored pairs so four or more of the same color touch and pop; keep moving and use the visible next-pair preview.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4218,
+          "label": "The purple pair rotates horizontally above the stack on the left board."
+        }
+      ]
+    },
+    {
+      "id": "guilty-gear-x-advance-edition",
+      "content": "roms/Guilty Gear X - Advance Edition (USA).gba.zst",
+      "recording": "recordings/guilty-gear-x-advance-edition.rfr",
+      "goal": "Approach the opponent, land attacks and keep fighting.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4608,
+          "label": "Both fighters are exchanging attacks at close range with the timer at 79."
+        }
+      ]
+    },
+    {
+      "id": "bubble-bobble-old-new",
+      "content": "roms/Bubble Bobble - Old & New (USA).gba.zst",
+      "recording": "recordings/bubble-bobble-old-new.rfr",
+      "goal": "In the first room, stay alive while visibly controlling Bub: walk, jump, and blow at least one bubble to interact with the nearby enemies or furniture.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4329,
+          "label": "Bub moves left along the bottom platform as three enemies drop down the left side."
+        }
+      ]
+    },
+    {
+      "id": "contra-advance-the-alien-wars-ex",
+      "content": "roms/Contra Advance - The Alien Wars EX (USA).gba.zst",
+      "recording": "recordings/contra-advance-the-alien-wars-ex.rfr",
+      "goal": "Move a short distance, shoot, and remain alive as the stage scrolls. Find a nearby item pod or weapon power-up, move under it, shoot it, then touch the dropped icon to pick it up.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 962,
+          "label": "The soldier fires a stream of shots to the right past the stacked crates."
+        }
+      ]
+    },
+    {
+      "id": "mario-pinball-land",
+      "content": "roms/Mario Pinball Land (USA, Australia).gba.zst",
+      "recording": "recordings/mario-pinball-land.rfr",
+      "goal": "Keep Mario from draining by flipping him up into bumpers, enemies and switches; flick the right flipper to launch him into the table to score, hit objects and use items.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3700,
+          "label": "Mario bounces above the raised right flipper."
+        }
+      ]
+    },
+    {
+      "id": "klonoa-empire-of-dreams",
+      "content": "roms/Klonoa - Empire of Dreams (USA).gba.zst",
+      "recording": "recordings/klonoa-empire-of-dreams.rfr",
+      "goal": "Move through the opening area, stay on solid ground, capture a nearby creature with b!, and throw it with b! to clear the way safely.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2960,
+          "label": "Klonoa jumps high above a red enemy near a sign."
+        }
+      ]
+    },
+    {
+      "id": "space-invaders",
+      "content": "roms/Space Invaders (USA, Europe).gba.zst",
+      "recording": "recordings/space-invaders.rfr",
+      "goal": "Keep your ship alive by sliding left or right and firing up at the nearest visible aliens without letting them descend onto you.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1998,
+          "label": "The ship fires upward as an invader explodes on the right."
+        }
+      ]
+    },
+    {
+      "id": "ninja-five-0",
+      "content": "roms/Ninja Five-0 (USA).gba.zst",
+      "recording": "recordings/ninja-five-0.rfr",
+      "goal": "Survive by keeping moving, stay clear of enemies and hazards, crouch or open nearby doors when safe, and rescue hostages without hitting them.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4514,
+          "label": "The ninja runs right toward the stacked crates."
+        }
+      ]
+    },
+    {
+      "id": "konami-krazy-racers",
+      "content": "roms/Konami Krazy Racers (USA).gba.zst",
+      "recording": "recordings/konami-krazy-racers.rfr",
+      "goal": "Drive from the starting grid and steer through turns.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4700,
+          "label": "The kart has reached the dirt track beyond the bridge in eighth position."
+        }
+      ]
+    },
+    {
+      "id": "super-puzzle-fighter-ii",
+      "content": "roms/Super Puzzle Fighter II (USA) (Rev 1).gba.zst",
+      "recording": "recordings/super-puzzle-fighter-ii.rfr",
+      "goal": "Place gems and clear groups with a crash gem.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4950,
+          "label": "The player has stacked blue and yellow gems above a red gem in the left well."
+        }
+      ]
+    },
+    {
+      "id": "dragon-ball-z-supersonic-warriors",
+      "content": "roms/Dragon Ball Z - Supersonic Warriors (USA).gba.zst",
+      "recording": "recordings/dragon-ball-z-supersonic-warriors.rfr",
+      "goal": "Close distance and land hits.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5390,
+          "label": "Goku fires an energy blast toward Vegeta above the desert."
+        }
+      ]
+    },
+    {
+      "id": "warioware-inc-mega-microgame",
+      "content": "roms/WarioWare, Inc. - Mega Microgame$! (USA).gba.zst",
+      "recording": "recordings/warioware-inc-mega-microgame.rfr",
+      "goal": "Survive the current microgame: follow its one-word cue and move or act on the visible target to clear it and keep your lives.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4551,
+          "label": "The character jumps as a blue object approaches from the right."
+        }
+      ]
+    },
+    {
+      "id": "pocky-rocky-with-becky",
+      "content": "roms/Pocky & Rocky with Becky (USA).gba.zst",
+      "recording": "recordings/pocky-rocky-with-becky.rfr",
+      "goal": "Move along the path and shoot enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3162,
+          "label": "The character has moved up the path to the treasure chest."
+        }
+      ]
+    },
+    {
+      "id": "sonic-pinball-party",
+      "content": "roms/Sonic Pinball Party (USA) (En,Ja,Fr,De,Es,It).gba.zst",
+      "recording": "recordings/sonic-pinball-party.rfr",
+      "goal": "Launch the ball and hit it with the flippers to score points.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2976,
+          "label": "The launched ball is in play below the bumpers on the Sonic table."
+        }
+      ]
+    },
+    {
+      "id": "earthworm-jim",
+      "content": "roms/Earthworm Jim (USA, Europe).gba.zst",
+      "recording": "recordings/earthworm-jim.rfr",
+      "goal": "Stay alive and keep control by moving Jim around the first stage, jumping over gaps and enemies with b!, and firing the plasma blaster with a! or whipping with l! or r! at nearby hazards.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 814,
+          "label": "Jim hangs from the chain above the flames."
+        }
+      ]
+    },
+    {
+      "id": "doom",
+      "content": "roms/Doom (USA, Europe).gba.zst",
+      "recording": "recordings/doom.rfr",
+      "goal": "Move through the first room and fire at enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 6096,
+          "label": "The marine has crossed the room and entered a gray corridor with 44 rounds remaining."
+        }
+      ]
+    },
+    {
+      "id": "super-bust-a-move",
+      "content": "roms/Super Bust-A-Move (USA) (En,Fr,Es).gba.zst",
+      "recording": "recordings/super-bust-a-move.rfr",
+      "goal": "Launch bubbles at matching colors.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4928,
+          "label": "Yellow bubbles have been added on the right side of the cluster."
+        }
+      ]
+    },
+    {
+      "id": "super-mario-advance-3-yoshis-island",
+      "content": "roms/Super Mario Advance 3 - Yoshi's Island (USA).gba.zst",
+      "recording": "recordings/super-mario-advance-3-yoshis-island.rfr",
+      "goal": "Advance to the right and jump or attack to get past obstacles and enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4608,
+          "label": "Yoshi hangs beneath the floating blocks with the countdown at seven."
+        }
+      ]
+    },
+    {
+      "id": "king-of-fighters-ex-2-the-howling-blood",
+      "content": "roms/King of Fighters EX 2, The - Howling Blood (USA).gba.zst",
+      "recording": "recordings/king-of-fighters-ex-2-the-howling-blood.rfr",
+      "goal": "Stay alive near the opponent: back up or hold down-back to guard, jump away with up, and poke at close range to keep control of the screen.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3589,
+          "label": "Kyo takes a close-range hit near the left edge of the arena."
+        }
+      ]
+    },
+    {
+      "id": "game-watch-gallery-4",
+      "content": "roms/Game & Watch Gallery 4 (USA).gba.zst",
+      "recording": "recordings/game-watch-gallery-4.rfr",
+      "goal": "In Fire, move the two firefighters under falling people and use the trampoline action to carry them safely to the ambulance, keeping the visible crowd score alive.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3071,
+          "label": "Mario and Luigi move the stretcher toward the ambulance as a character bounces overhead."
+        }
+      ]
+    },
+    {
+      "id": "lilo-stitch",
+      "content": "roms/Lilo & Stitch (USA).gba.zst",
+      "recording": "recordings/lilo-stitch.rfr",
+      "goal": "As Stitch, move into the level, stay alive, and shoot nearby enemies and objects to interact with them.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3108,
+          "label": "Stitch jumps above a rock on the jungle path."
+        }
+      ]
+    },
+    {
+      "id": "super-ghoulsn-ghosts",
+      "content": "roms/Super Ghouls'n Ghosts (USA, Europe).gba.zst",
+      "recording": "recordings/super-ghoulsn-ghosts.rfr",
+      "goal": "Stay alive by jumping over oncoming enemies and projectiles; press b to hurl the equipped weapon at anything nearby, or press right plus b! to advance while attacking.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3848,
+          "label": "Arthur loses his armor and stands among the zombies."
+        }
+      ]
+    },
+    {
+      "id": "phalanx",
+      "content": "roms/Phalanx (USA).gba.zst",
+      "recording": "recordings/phalanx.rfr",
+      "goal": "Move the ship and shoot enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2562,
+          "label": "The ship has shot down enemies above the clouds for 500 points."
+        }
+      ]
+    },
+    {
+      "id": "dragon-ball-advanced-adventure",
+      "content": "roms/Dragon Ball - Advanced Adventure (USA).gba.zst",
+      "recording": "recordings/dragon-ball-advanced-adventure.rfr",
+      "goal": "Run to the right and attack enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3224,
+          "label": "Goku strikes an enemy at the right end of the grassy cliff."
+        }
+      ]
+    },
+    {
+      "id": "chuchu-rocket",
+      "content": "roms/ChuChu Rocket! (USA) (En,Ja,Fr,De,Es).gba.zst",
+      "recording": "recordings/chuchu-rocket.rfr",
+      "goal": "Stay alive: steer mice away from cats, using arrow panels to guide them into a rocket before the cats reach them.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1702,
+          "label": "An up-arrow panel is placed beside the right edge of the puzzle grid."
+        }
+      ]
+    },
+    {
+      "id": "magical-quest-starring-mickey-minnie",
+      "content": "roms/Magical Quest Starring Mickey & Minnie (USA).gba.zst",
+      "recording": "recordings/magical-quest-starring-mickey-minnie.rfr",
+      "goal": "Stay alive and explore the visible stage: move with left or right, jump with a!, and pick up or throw nearby objects with b! while avoiding hazards and enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4551,
+          "label": "Mickey jumps beside the wooden door."
+        }
+      ]
+    },
+    {
+      "id": "godzilla-domination",
+      "content": "roms/Godzilla - Domination! (USA).gba.zst",
+      "recording": "recordings/godzilla-domination.rfr",
+      "goal": "Stay alive in the arena by blocking and jumping away from attacks while smashing nearby buildings and vehicles to trigger health pickups and build your Rage Meter.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3663,
+          "label": "Godzilla throws a punch as the opposing monster recoils to the right."
+        }
+      ]
+    },
+    {
+      "id": "ct-special-forces",
+      "content": "roms/CT Special Forces (USA) (En,Fr,De,Es,It,Nl).gba.zst",
+      "recording": "recordings/ct-special-forces.rfr",
+      "goal": "Keep the operative alive on the opening stage: crouch and jump out of harm's way, then fire or throw a grenade at a nearby visible target to test your control.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3996,
+          "label": "The soldier fires right at an enemy on the snowy ledge."
+        }
+      ]
+    },
+    {
+      "id": "virtua-tennis",
+      "content": "roms/Virtua Tennis (USA).gba.zst",
+      "recording": "recordings/virtua-tennis.rfr",
+      "goal": "Serve the ball and rally.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2385,
+          "label": "The player tosses the ball to serve from the right side of the baseline."
+        }
+      ]
+    },
+    {
+      "id": "spongebob-squarepants-supersponge",
+      "content": "roms/SpongeBob SquarePants - SuperSponge (USA, Europe).gba.zst",
+      "recording": "recordings/spongebob-squarepants-supersponge.rfr",
+      "goal": "stay alive and interact nearby: move, jump, and use karate chop on what you see",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4440,
+          "label": "SpongeBob jumps to the right above a green plant near a blue jellyfish."
+        }
+      ]
+    },
+    {
+      "id": "duke-nukem-advance",
+      "content": "roms/Duke Nukem Advance (USA).gba.zst",
+      "recording": "recordings/duke-nukem-advance.rfr",
+      "goal": "Stay alive and interact: fire at nearby enemies with a!, walk to nearby doors or switches, then press b! to open or activate them.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4255,
+          "label": "Duke turns to face an enemy down the corridor."
+        }
+      ]
+    },
+    {
+      "id": "gekido-advance-kintaro-s-revenge",
+      "content": "roms/Gekido Advance - Kintaro's Revenge (USA).gba.zst",
+      "recording": "recordings/gekido-advance-kintaro-s-revenge.rfr",
+      "goal": "Walk into the village and hit enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 6608,
+          "label": "The fighter has jumped above enemies on the right edge of the village."
+        }
+      ]
+    },
+    {
+      "id": "pinobee-wings-of-adventure",
+      "content": "roms/Pinobee - Wings of Adventure (USA, Europe).gba.zst",
+      "recording": "recordings/pinobee-wings-of-adventure.rfr",
+      "goal": "Stay alive by hovering, dashing, and dropping on nearby enemies or pushing objects rather than trying to finish a stage.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3552,
+          "label": "Pinobee flies up beside the tree trunk."
+        }
+      ]
+    },
+    {
+      "id": "namco-museum",
+      "content": "roms/Namco Museum (USA).gba.zst",
+      "recording": "recordings/namco-museum.rfr",
+      "goal": "Use the controls to make progress in the first playable stage, not just select a game or move a menu cursor.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4608,
+          "label": "Ms. Pac-Man has eaten a path through the maze with 330 points."
+        }
+      ]
+    },
+    {
+      "id": "james-pond-codename-robocod",
+      "content": "roms/James Pond - Codename Robocod (USA) (En,Fr,Es,Pt).gba.zst",
+      "recording": "recordings/james-pond-codename-robocod.rfr",
+      "goal": "Advance to the right and jump or attack to get past obstacles and enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2976,
+          "label": "Robocod has climbed the slope beside a blue ornament."
+        }
+      ]
+    },
+    {
+      "id": "river-city-ransom-ex",
+      "content": "roms/River City Ransom EX (USA).gba.zst",
+      "recording": "recordings/river-city-ransom-ex.rfr",
+      "goal": "Stay on screen and in control: walk a short distance, punch or kick a nearby enemy or object, and avoid damage. Pick up a dropped item if one is close.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3700,
+          "label": "Alex moves right past the pink-clad gang members."
+        }
+      ]
+    },
+    {
+      "id": "its-mr-pants",
+      "content": "roms/It's Mr. Pants (USA, Europe).gba.zst",
+      "recording": "recordings/its-mr-pants.rfr",
+      "goal": "Keep the falling piece alive: move and rotate it, then place it to form a solid rectangle of one color so the blocks clear and the stack stays manageable.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3552,
+          "label": "A vertical red piece is placed directly above the blue square ring."
+        }
+      ]
+    },
+    {
+      "id": "digimon-battle-spirit",
+      "content": "roms/Digimon - Battle Spirit (USA).gba.zst",
+      "recording": "recordings/digimon-battle-spirit.rfr",
+      "goal": "Stay alive by holding down to guard, then collect the blue D-Spirit Balls that appear on the ground.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4332,
+          "label": "The fighters collide beneath the colored blocks in a red impact flash."
+        }
+      ]
+    },
+    {
+      "id": "sega-arcade-gallery",
+      "content": "roms/SEGA Arcade Gallery (USA).gba.zst",
+      "recording": "recordings/sega-arcade-gallery.rfr",
+      "goal": "Pick a nearby on-screen target or roadway lane that is easy to reach, stay on it, and keep moving or shooting so your craft or vehicle remains active and under control.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3230,
+          "label": "The red car flips into the air beside a roadside palm."
+        }
+      ]
+    },
+    {
+      "id": "megaman-bass",
+      "content": "roms/Megaman & Bass (USA).gba.zst",
+      "recording": "recordings/megaman-bass.rfr",
+      "goal": "Jump past platforms and shoot enemies.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5658,
+          "label": "Mega Man has jumped onto a narrow platform over lava with a flame enemy behind him."
+        }
+      ]
+    },
+    {
+      "id": "pac-man-world",
+      "content": "roms/Pac-Man World (USA).gba.zst",
+      "recording": "recordings/pac-man-world.rfr",
+      "goal": "Walk right along the visible path, stay on solid ground, and grab nearby fruit or pellets while avoiding ghosts and gaps.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4598,
+          "label": "Pac-Man runs right past the crate and wooden sign."
+        }
+      ]
+    },
+    {
+      "id": "star-x",
+      "content": "roms/Star X (USA) (En,Fr,De,Es,It,Nl).gba.zst",
+      "recording": "recordings/star-x.rfr",
+      "goal": "Stay alive right away: steer with the d-pad to dodge incoming attacks and hazards, then shoot nearby enemies while keeping shields up.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3876,
+          "label": "The fighter banks right past a large ship over the water."
+        }
+      ]
+    },
+    {
+      "id": "spider-man-mysterios-menace",
+      "content": "roms/Spider-Man - Mysterio's Menace (USA, Europe).gba.zst",
+      "recording": "recordings/spider-man-mysterios-menace.rfr",
+      "goal": "Move through the nearby area without taking damage and punch or web nearby enemies to interact with them.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1482,
+          "label": "Spider-Man runs left past the newspaper boxes toward a street enemy."
+        }
+      ]
+    },
+    {
+      "id": "boulder-dash-ex",
+      "content": "roms/Boulder Dash EX (USA).gba.zst",
+      "recording": "recordings/boulder-dash-ex.rfr",
+      "goal": "Stay safe in the current cave while collecting nearby gems; avoid falling boulders and exit only after opening the way.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4598,
+          "label": "The miner collects the second diamond at the right wall."
+        }
+      ]
+    },
+    {
+      "id": "lady-sia",
+      "content": "roms/Lady Sia (USA) (En,Fr,De,Es,It,Nl).gba.zst",
+      "recording": "recordings/lady-sia.rfr",
+      "goal": "Stay alive and use nearby prompt or object: get Sia's visible position to change, or make her interact with an adjacent lever, prisoner, door, or character.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4104,
+          "label": "Sia runs up the wooden ramp."
+        }
+      ]
+    },
+    {
+      "id": "ik",
+      "content": "roms/IK+ (USA).gba.zst",
+      "recording": "recordings/ik.rfr",
+      "goal": "Stay alive by stepping or blocking away from attacks while the two computer fighters brawl; tap attacks to interact and score hits without being knocked down.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3990,
+          "label": "The white fighter kicks the red fighter."
+        }
+      ]
+    },
+    {
+      "id": "metroid-zero-mission",
+      "content": "roms/Metroid - Zero Mission (USA).gba.zst",
+      "recording": "recordings/metroid-zero-mission.rfr",
+      "goal": "Walk left and jump across the platforms.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5600,
+          "label": "Samus is jumping left between the pillars in the cavern."
+        }
+      ]
+    },
+    {
+      "id": "nba-jam-2002",
+      "content": "roms/NBA Jam 2002 (USA, Europe).gba.zst",
+      "recording": "recordings/nba-jam-2002.rfr",
+      "goal": "Outplay the computer in a standard 2-on-2 basketball game, using your controls to score and deny points.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3610,
+          "label": "The white-uniformed ball handler drives into the left lane between green defenders."
+        }
+      ]
+    },
+    {
+      "id": "robotech-the-macross-saga",
+      "content": "roms/Robotech - The Macross Saga (USA, Europe) (En,Fr,De,Es,It,Nl).gba.zst",
+      "recording": "recordings/robotech-the-macross-saga.rfr",
+      "goal": "Stay alive in a mission by moving away from enemy fire while shooting nearby enemies; use a visible transformation or weapon effect to confirm control.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3686,
+          "label": "An enemy explodes among the green aircraft over the city."
+        }
+      ]
+    },
+    {
+      "id": "invincible-iron-man-the",
+      "content": "roms/Invincible Iron Man, The (USA, Europe).gba.zst",
+      "recording": "recordings/invincible-iron-man-the.rfr",
+      "goal": "Survive nearby enemies, keep your distance, and fire repulsor blasts to interact with the fight.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3572,
+          "label": "Iron Man has jumped beside the rooftop ledge to the right of the cream building."
+        }
+      ]
+    },
+    {
+      "id": "polarium-advance",
+      "content": "roms/Polarium Advance (USA).gba.zst",
+      "recording": "recordings/polarium-advance.rfr",
+      "goal": "Use the free cursor to place your route cursor on a tile and press a! to start drawing; move over tiles and press a! again to flip that route, then re-enter a puzzle or choose another stage to keep playing.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2774,
+          "label": "The second puzzle clears as the tiles disappear."
+        }
+      ]
+    },
+    {
+      "id": "ssx-tricky",
+      "content": "roms/SSX Tricky (USA, Europe) (En,Fr,De).gba.zst",
+      "recording": "recordings/ssx-tricky.rfr",
+      "goal": "Stay upright and on the snow: steer past obstacles, keep moving, and land jumps to keep the character visibly retrieving control and responding.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3914,
+          "label": "The snowboarder carves downhill beside the orange barrier."
+        }
+      ]
+    },
+    {
+      "id": "jet-grind-radio",
+      "content": "roms/Jet Grind Radio (USA).gba.zst",
+      "recording": "recordings/jet-grind-radio.rfr",
+      "goal": "Stay on the board in the street and find a nearby visible tag spot or object you can interact with; you do not need to complete a mission.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4800,
+          "label": "The skater has crossed the intersection toward the white van."
+        }
+      ]
+    },
+    {
+      "id": "iridion-ii",
+      "content": "roms/Iridion II (USA).gba.zst",
+      "recording": "recordings/iridion-ii.rfr",
+      "goal": "Stay alive in the first Story Mode stage: keep dodging incoming fire while your shots destroy enemies ahead.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4218,
+          "label": "The ship banks to the left side of the blue training grid while firing."
+        }
+      ]
+    },
+    {
+      "id": "shrek-hassle-at-the-castle",
+      "content": "roms/Shrek - Hassle at the Castle (USA) (En,Fr,De,Es,It,Nl).gba.zst",
+      "recording": "recordings/shrek-hassle-at-the-castle.rfr",
+      "goal": "Move around the swamp, punch incoming villagers and jump to avoid them without losing your health.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3572,
+          "label": "Shrek has moved to the right edge of the clearing next to the enemies."
+        }
+      ]
+    },
+    {
+      "id": "crash-nitro-kart",
+      "content": "roms/Crash Nitro Kart (USA).gba.zst",
+      "recording": "recordings/crash-nitro-kart.rfr",
+      "goal": "Keep the kart on the track and stay alive by steering around hazards.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4218,
+          "label": "The kart has veered into the water at the right edge of the beach track."
+        }
+      ]
+    },
+    {
+      "id": "egg-mania",
+      "content": "roms/Egg Mania (USA) (En,Fr,Es).gba.zst",
+      "recording": "recordings/egg-mania.rfr",
+      "goal": "Catch a nearby falling puzzle piece, move beside your tower, and use a! to rotate it and b! to place it. Fill row gaps so rising water does not destroy your tower.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4800,
+          "label": "The player in the left well holds a block above the tower."
+        }
+      ]
+    },
+    {
+      "id": "kirby-the-amazing-mirror",
+      "content": "roms/Kirby & The Amazing Mirror (USA).gba.zst",
+      "recording": "recordings/kirby-the-amazing-mirror.rfr",
+      "goal": "Stay alive in the nearby area by inhaling a small foe, moving around, and avoiding danger; no need to finish the stage.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3572,
+          "label": "Pink Kirby has jumped beside the right gatepost while the other Kirbys remain below."
+        }
+      ]
+    },
+    {
+      "id": "street-fighter-alpha-3",
+      "content": "roms/Street Fighter Alpha 3 (USA).gba.zst",
+      "recording": "recordings/street-fighter-alpha-3.rfr",
+      "goal": "Stay in the match and trade a few hits: keep guarding, back off when low on health, and land one attack so the round visibly proceeds.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2911,
+          "label": "The blue-clad fighter punches his opponent at close range."
+        }
+      ]
+    },
+    {
+      "id": "wolfenstein-3d",
+      "content": "roms/Wolfenstein 3D (USA, Europe).gba.zst",
+      "recording": "recordings/wolfenstein-3d.rfr",
+      "goal": "Find the silver key, stay alive, and use b! to open nearby doors and collect items such as food and ammo.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2583,
+          "label": "The player turns away from the blue wall to face a pile of bones."
+        }
+      ]
+    },
+    {
+      "id": "x-men-reign-of-apocalypse",
+      "content": "roms/X-Men - Reign of Apocalypse (USA, Europe).gba.zst",
+      "recording": "recordings/x-men-reign-of-apocalypse.rfr",
+      "goal": "Survive the opening fight: keep moving, hit nearby enemies, and jump clear when they surround you. Hurting an enemy is a good sign you are controlling play.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4797,
+          "label": "Wolverine jumps above two enemies near the right wall."
+        }
+      ]
+    },
+    {
+      "id": "zoocube",
+      "content": "roms/ZooCube (USA).gba.zst",
+      "recording": "recordings/zoocube.rfr",
+      "goal": "Keep playing by rotating the cube so arriving shapes land safely and match pairs.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4510,
+          "label": "Green and red shapes have attached to opposite sides of the rotating cube."
+        }
+      ]
+    },
+    {
+      "id": "dual-blades",
+      "content": "roms/Dual Blades (USA).gba.zst",
+      "recording": "recordings/dual-blades.rfr",
+      "goal": "Stay alive and interact with the opponent: move, block, and land attacks while keeping your character fighting on screen.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2440,
+          "label": "The crouching fighter thrusts a blade at the opponent."
+        }
+      ]
+    },
+    {
+      "id": "snood",
+      "content": "roms/Snood (USA).gba.zst",
+      "recording": "recordings/snood.rfr",
+      "goal": "Aim the cannon and fire colored Snoods to match three or more of the same color, clearing them before the pile reaches the danger line at the bottom.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 1440,
+          "label": "A blue Snood attaches to the left of the yellow Snood."
+        }
+      ]
+    },
+    {
+      "id": "wade-hixtons-counter-punch",
+      "content": "roms/Wade Hixton's Counter Punch (USA, Europe).gba.zst",
+      "recording": "recordings/wade-hixtons-counter-punch.rfr",
+      "goal": "Survive the bout by dodging or blocking and land punches.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5080,
+          "label": "A red glove connects with Wade’s head in the ring."
+        }
+      ]
+    },
+    {
+      "id": "earthworm-jim-2",
+      "content": "roms/Earthworm Jim 2 (USA).gba.zst",
+      "recording": "recordings/earthworm-jim-2.rfr",
+      "goal": "Stay on the starting platform, walk and jump a little, and whip or fire your starting weapon at a nearby target.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3280,
+          "label": "Jim fires his blaster as the ammunition count drops."
+        }
+      ]
+    },
+    {
+      "id": "strike-force-hydra",
+      "content": "roms/Strike Force Hydra (USA).gba.zst",
+      "recording": "recordings/strike-force-hydra.rfr",
+      "goal": "Keep your missile unit alive: move away from enemy fire and use a! or b! to shoot nearby targets.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3600,
+          "label": "The player craft fires upward at an aircraft over the water."
+        }
+      ]
+    },
+    {
+      "id": "bruce-lee-return-of-the-legend",
+      "content": "roms/Bruce Lee - Return of the Legend (USA).gba.zst",
+      "recording": "recordings/bruce-lee-return-of-the-legend.rfr",
+      "goal": "Stay alive nearby: move and jump around the starting street, block or strike approaching thugs, then press b! or r! to fight back.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5000,
+          "label": "Bruce moves left past the palm tree."
+        }
+      ]
+    },
+    {
+      "id": "motocross-maniacs-advance",
+      "content": "roms/Motocross Maniacs Advance (USA) (En,Es).gba.zst",
+      "recording": "recordings/motocross-maniacs-advance.rfr",
+      "goal": "Keep the bike upright and moving with a! on screen; steer or brake as needed. Near the start, fire a weapon with l! and use b! to attack or interact with nearby objects.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2480,
+          "label": "The bike is airborne over the dirt ramp in the stadium."
+        }
+      ]
+    },
+    {
+      "id": "donald-duck-advance",
+      "content": "roms/Donald Duck Advance (USA).gba.zst",
+      "recording": "recordings/donald-duck-advance.rfr",
+      "goal": "Stay alive on the opening stage by watching ahead, jumping gaps and hazards, and knocking out foes with your attack while moving through the level.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3160,
+          "label": "Donald has reached the large tree trunk on the elevated path."
+        }
+      ]
+    },
+    {
+      "id": "ready-2-rumble-boxing-round-2",
+      "content": "roms/Ready 2 Rumble Boxing - Round 2 (USA).gba.zst",
+      "recording": "recordings/ready-2-rumble-boxing-round-2.rfr",
+      "goal": "Stay standing in the ring: shuffle away from your opponent, raise a block when punches come, and land a quick jab or two to keep the fight interactive.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 5100,
+          "label": "The boxer on the left has been knocked to the canvas with the count at five."
+        }
+      ]
+    },
+    {
+      "id": "jazz-jackrabbit",
+      "content": "roms/Jazz Jackrabbit (USA, Europe).gba.zst",
+      "recording": "recordings/jazz-jackrabbit.rfr",
+      "goal": "Nearby visible action: move and crouch, aim with left/right/up/down, fire with a!, and jump with b! (hold midair to glide) while keeping Jazz on safe ground.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4484,
+          "label": "Jazz runs right past the cage along the purple cave floor."
+        }
+      ]
+    },
+    {
+      "id": "crash-bandicoot-the-huge-adventure",
+      "content": "roms/Crash Bandicoot - The Huge Adventure (USA).gba.zst",
+      "recording": "recordings/crash-bandicoot-the-huge-adventure.rfr",
+      "goal": "Get to a nearby crate and spin it, staying alive on the visible path.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3002,
+          "label": "Crash has smashed the stacked crates and is running toward the last crate in the tunnel."
+        }
+      ]
+    },
+    {
+      "id": "magical-quest-2-starring-mickey-minnie",
+      "content": "roms/Magical Quest 2 Starring Mickey & Minnie (USA) (En,Fr,De).gba.zst",
+      "recording": "recordings/magical-quest-2-starring-mickey-minnie.rfr",
+      "goal": "Move across the visible stage and use action on nearby objects or knocked-out enemies while keeping at least one heart so you stay alive and interactive.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 4408,
+          "label": "Mickey jumps over the water toward the wooden sign."
+        }
+      ]
+    },
+    {
+      "id": "classic-nes-series-super-mario-bros",
+      "content": "roms/Classic NES Series - Super Mario Bros. (USA, Europe).gba.zst",
+      "recording": "recordings/classic-nes-series-super-mario-bros.rfr",
+      "goal": "Stay alive in World 1-1 and interact with the course: walk forward, jump over or onto the first Goomba, and bump the nearby ? block.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 608,
+          "label": "Mario jumps above the brick platform toward the first green pipe."
+        }
+      ]
+    },
+    {
+      "id": "sonic-the-hedgehog-genesis",
+      "content": "roms/Sonic The Hedgehog - Genesis (USA).gba.zst",
+      "recording": "recordings/sonic-the-hedgehog-genesis.rfr",
+      "goal": "Move right along the visible Green Hill ground to collect the nearby rings, then jump or roll to bounce on an enemy or grab an item box.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 3686,
+          "label": "Sonic loses rings above the floor spikes."
+        }
+      ]
+    },
+    {
+      "id": "tiny-toon-adventures-scary-dreams",
+      "content": "roms/Tiny Toon Adventures - Scary Dreams (USA).gba.zst",
+      "recording": "recordings/tiny-toon-adventures-scary-dreams.rfr",
+      "goal": "Keep Buster alive in the first stage by moving along the street, dodging enemies and landing a punch on a nearby foe.",
+      "compare": "video,audio,av",
+      "milestones": [
+        {
+          "frame": 2356,
+          "label": "Buster has run right and turned to face the rabbits on the grass."
+        }
+      ]
+    }
+  ]
+}

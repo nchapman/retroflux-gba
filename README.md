@@ -81,10 +81,10 @@ retroflux run --core target/release/libretroflux_gba_libretro.dylib --headless -
 
 ## Development and verification
 
-The [last verified baseline](ROADMAP.md) matched pinned mGBA 0.10.5 on
+The [original `gba` baseline](ROADMAP.md) matched pinned mGBA 0.10.5 on
 50 frozen gameplay routes (148,680 frames). This doesn't establish hardware
-accuracy or cover clock-dependent gameplay. [F-Zero audio differences](PLAN.md#gba-options-outside-acceptance)
-remain outside the acceptance suite.
+accuracy or cover clock-dependent gameplay. The earlier [F-Zero investigation](PLAN.md#gba-options-outside-acceptance)
+does not exempt shared routes from audio comparison.
 
 The [machine](src/gba/mod.rs) uses [checked CPU decoders](src/arm/).
 `src/lib.rs` adapts it to the [Retroflux SDK](https://github.com/nchapman/retroflux/blob/655818ac76ba708111c8a20aeb2397050bbb9985/CORE_SDK.md),
@@ -111,9 +111,10 @@ unset `RETROFLUX_LAB` for pinned release checks.
 
 - `mise run doctor` checks local acceptance prerequisites without running
   cores. Build the release export first.
-- `mise run verify` rebuilds and compares all frozen acceptance routes.
-- `mise run verify:full` builds once, then runs doctor, power-on verification,
-  reset and restore transitions, and battery checks in order.
+- `mise run verify` rebuilds and compares all 150 acceptance routes:
+  50 `gba` and 100 [shared-gba](suites/gameplay/README.md#shared-gameplay).
+- `mise run verify:full` builds once, runs doctor and power-on verification,
+  then reset, restore and battery checks on `gba`.
 - `mise run release:check` runs `check`, `doctor:public`, `audit`, `coverage`
   and `verify:full`, stopping at the first failure without publishing.
   Run `conformance` and [optional TAS diagnostics](suites/gameplay/diagnostics/tas.md)
