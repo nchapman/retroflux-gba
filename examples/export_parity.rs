@@ -107,14 +107,23 @@ fn clock(temp: &tempfile::TempDir) -> Result<(), CoreError> {
         s.read_memory(h, MemoryRegion::SystemRam)
     })?;
     assert_eq!(ram[0], 0x40);
-    let after = pair.memory(Channel::Rtc, |s, h| s.read_memory(h, MemoryRegion::Rtc))?;
+    let after = pair.rtc()?;
     assert_ne!(before, after);
-    pair.checkpoint()?;
+    let state = pair.checkpoint()?;
+    pair.step(buttons(&[]))?;
+    let later = pair.rtc()?;
+    assert_ne!(after, later);
+    let end = pair.checkpoint()?;
+
+    // The divider lives in the host RTC, not the machine checkpoint.
     pair.reset(LibretroSession::reset)?;
-    assert_eq!(
-        pair.memory(Channel::Rtc, |s, h| s.read_memory(h, MemoryRegion::Rtc))?,
-        after
-    );
+    assert_eq!(pair.rtc()?, later);
+    pair.restore(&state)?;
+    assert_eq!(pair.rtc()?, later);
+    pair.restore_rtc(&after)?;
+    pair.step(buttons(&[]))?;
+    assert_eq!(pair.rtc()?, later);
+    assert!(pair.checkpoint()? == end);
     pair.close(LibretroSession::close)?;
     Ok(())
 }
