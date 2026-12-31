@@ -9,14 +9,14 @@ lto = "fat"
 codegen-units = 1
 
 [workspace.dependencies]
-retroflux-dsp = { git = "https://github.com/nchapman/retroflux.git", rev = "d612c4bbbdd13d221fee7f29b2a8a39e7bcfe4d0" }
-retroflux-cpu = { git = "https://github.com/nchapman/retroflux.git", rev = "d612c4bbbdd13d221fee7f29b2a8a39e7bcfe4d0" }
-retroflux-state = { git = "https://github.com/nchapman/retroflux.git", rev = "d612c4bbbdd13d221fee7f29b2a8a39e7bcfe4d0" }
-retroflux-libretro-export = { git = "https://github.com/nchapman/retroflux.git", rev = "d612c4bbbdd13d221fee7f29b2a8a39e7bcfe4d0" }
-retroflux-sdk = { git = "https://github.com/nchapman/retroflux.git", rev = "d612c4bbbdd13d221fee7f29b2a8a39e7bcfe4d0" }
-retroflux-compare = { git = "https://github.com/nchapman/retroflux.git", rev = "d612c4bbbdd13d221fee7f29b2a8a39e7bcfe4d0" }
-retroflux-libretro = { git = "https://github.com/nchapman/retroflux.git", rev = "d612c4bbbdd13d221fee7f29b2a8a39e7bcfe4d0" }
-retroflux-test-host = { git = "https://github.com/nchapman/retroflux.git", rev = "d612c4bbbdd13d221fee7f29b2a8a39e7bcfe4d0" }
+retroflux-dsp = { git = "https://github.com/nchapman/retroflux.git", rev = "c86a574b6047672bc5b430201db75924fea4866c" }
+retroflux-cpu = { git = "https://github.com/nchapman/retroflux.git", rev = "c86a574b6047672bc5b430201db75924fea4866c" }
+retroflux-state = { git = "https://github.com/nchapman/retroflux.git", rev = "c86a574b6047672bc5b430201db75924fea4866c" }
+retroflux-libretro-export = { git = "https://github.com/nchapman/retroflux.git", rev = "c86a574b6047672bc5b430201db75924fea4866c" }
+retroflux-sdk = { git = "https://github.com/nchapman/retroflux.git", rev = "c86a574b6047672bc5b430201db75924fea4866c" }
+retroflux-compare = { git = "https://github.com/nchapman/retroflux.git", rev = "c86a574b6047672bc5b430201db75924fea4866c" }
+retroflux-libretro = { git = "https://github.com/nchapman/retroflux.git", rev = "c86a574b6047672bc5b430201db75924fea4866c" }
+retroflux-test-host = { git = "https://github.com/nchapman/retroflux.git", rev = "c86a574b6047672bc5b430201db75924fea4866c" }
 
 [workspace.package]
 version = "0.3.0"
@@ -43,7 +43,7 @@ registers = ["dep:retroflux-trace"]
 [dependencies]
 retroflux-dsp.workspace = true
 retroflux-cpu.workspace = true
-retroflux-trace = { git = "https://github.com/nchapman/retroflux.git", rev = "d612c4bbbdd13d221fee7f29b2a8a39e7bcfe4d0", optional = true }
+retroflux-trace = { git = "https://github.com/nchapman/retroflux.git", rev = "c86a574b6047672bc5b430201db75924fea4866c", optional = true }
 retroflux-sdk.workspace = true
 retroflux-state.workspace = true
 sha2 = "0.11.3"
@@ -55,7 +55,7 @@ required-features = ["registers"]
 [dev-dependencies]
 retroflux-cpu = { workspace = true, features = ["record"] }
 blake3 = "1.8"
-retroflux-recording = { git = "https://github.com/nchapman/retroflux.git", rev = "d612c4bbbdd13d221fee7f29b2a8a39e7bcfe4d0" }
+retroflux-recording = { git = "https://github.com/nchapman/retroflux.git", rev = "c86a574b6047672bc5b430201db75924fea4866c" }
 serde_json = "1"
 tempfile = "3"
 retroflux-compare.workspace = true

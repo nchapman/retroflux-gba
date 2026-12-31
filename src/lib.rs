@@ -182,7 +182,8 @@ impl Emulator for Core {
                 pressed |= key;
             }
         }
-        if !self.machine.sys.mem.rom.is_empty() {
+        let has_cartridge = !self.machine.sys.mem.rom.is_empty();
+        if has_cartridge {
             self.machine.sys.mem.save.import(frame.save_ram())?;
         }
         if let Some(rtc) = &mut self.machine.sys.mem.rtc {
@@ -192,7 +193,9 @@ impl Emulator for Core {
         }
         self.machine.set_keys(pressed);
         self.machine.run_frame();
-        self.machine.sys.mem.save.export(frame.save_ram());
+        if has_cartridge {
+            self.machine.sys.mem.save.export(frame.save_ram())?;
+        }
         if let Some(rtc) = &self.machine.sys.mem.rtc {
             frame.copy_rtc_from(&rtc.export())?;
         }

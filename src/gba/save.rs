@@ -142,16 +142,11 @@ impl Save {
             return Err("wrong GBA battery size");
         }
         self.data.resize(BATTERY_BYTES, 0xff);
-        for (byte, cell) in self.data.iter_mut().zip(bytes) {
-            *byte = cell.get();
-        }
-        Ok(())
+        retroflux_sdk::read_cells(bytes, &mut self.data)
     }
 
-    pub(crate) fn export(&self, bytes: &[std::cell::Cell<u8>]) {
-        for (cell, byte) in bytes.iter().zip(&self.data) {
-            cell.set(*byte);
-        }
+    pub(crate) fn export(&self, bytes: &[std::cell::Cell<u8>]) -> Result<(), &'static str> {
+        retroflux_sdk::write_cells(bytes, &self.data)
     }
 
     fn select(&mut self, device: Device) {
@@ -438,7 +433,7 @@ mod tests {
         gba.run_frame();
         let save = &mut gba.sys.mem.save;
         let battery = vec![Cell::new(0xff); BATTERY_BYTES];
-        save.export(&battery);
+        save.export(&battery).unwrap();
         let mut restored = round_trip(save, &battery);
         assert_eq!(save.read(0x1200, 1), 3);
         assert_eq!(restored.read(0x1200, 1), 3);
@@ -532,7 +527,7 @@ mod tests {
         restored.write(8, 0x55, 1);
         assert_eq!(restored.read(7, 2), BUSY);
         assert_eq!(restored.read(7, 1 + PROGRAM_CYCLES), 0x42);
-        restored.export(&battery);
+        restored.export(&battery).unwrap();
         assert_eq!(battery[8].get(), 0xff);
         assert_eq!(battery[BANK + 8].get(), 0x55);
     }
@@ -552,7 +547,7 @@ mod tests {
             73,
         );
         let battery = vec![Cell::new(0xff); BATTERY_BYTES];
-        save.export(&battery);
+        save.export(&battery).unwrap();
         assert!(battery[24..32].iter().map(Cell::get).eq(*b"block 03"));
 
         let mut cold = Save::default();
@@ -611,18 +606,23 @@ mod tests {
             save.write(0x2aaa, 0x55, 0);
             save.write(0x5555, 0x90, 0);
             assert_eq!(save.read(0, 1), 0x32);
-            save.export(&battery);
+            save.export(&battery).unwrap();
             assert_eq!(battery[0x5555].get(), 0x42);
             assert_eq!(battery[0x2aaa].get(), 0xff);
         }
     }
 
     #[test]
-    fn malformed_battery_lengths_never_replace_the_live_mirror() {
+    fn malformed_battery_lengths_leave_both_sides_unchanged() {
         let mut save = Save::default();
         save.write(0xffff, 0x42, 0);
         for len in [0, 1, BATTERY_BYTES - 1, BATTERY_BYTES + 1] {
             let cells = vec![Cell::new(0); len];
+            assert!(save.export(&cells).is_err());
+            assert!(
+                cells.iter().all(|cell| cell.get() == 0),
+                "partial export: {len}"
+            );
             assert!(save.import(&cells).is_err());
             assert_eq!(save.read(0xffff, 1), 0x42);
             assert_eq!(save.data.len(), BATTERY_BYTES);

@@ -222,7 +222,7 @@ fn rejected_states_keep_the_cartridge_battery_and_replay_intact() {
         assert_eq!(snapshot(&a), before);
         cells[0].set(0);
         cells[0x1ffff].set(0);
-        a.machine.sys.mem.save.export(cells);
+        a.machine.sys.mem.save.export(cells).unwrap();
         assert_eq!((cells[0].get(), cells[0x1ffff].get()), (0x55, 0x33));
     }
     a.machine.run_frame();
