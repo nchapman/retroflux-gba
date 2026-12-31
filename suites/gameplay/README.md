@@ -59,7 +59,7 @@ approved review from the sibling checkout. Only `roms/` is a link.
 ```sh
 (
   set -eu
-  src=../retroflux/regressions/gba
+  src=../retroflux-sdk/regressions/gba
   work=.retroflux/gameplay/shared-gba
   mkdir -p .retroflux/gameplay
   mkdir "$work"

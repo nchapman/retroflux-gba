@@ -87,7 +87,7 @@ accuracy or cover clock-dependent gameplay. The earlier [F-Zero investigation](P
 does not exempt shared routes from audio comparison.
 
 The [machine](src/gba/mod.rs) uses [checked CPU decoders](src/arm/).
-`src/lib.rs` adapts it to the [Retroflux SDK](https://github.com/nchapman/retroflux/blob/c86a574b6047672bc5b430201db75924fea4866c/CORE_SDK.md),
+`src/lib.rs` adapts it to the [Retroflux SDK](https://github.com/nchapman/retroflux-sdk/blob/89f5a67b81629aa1133f30fd260a24df1c7f2566/CORE_SDK.md),
 and `libretro/` exports the same implementation. Both use a fixed 240×160
 RGB565 display and the [shared low-pass filter](docs/quality.md#low-pass-comparison).
 Native hosts can pass `Load::content(Content::Bytes(&rom)).options(&choices)`
