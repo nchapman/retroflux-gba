@@ -49,6 +49,13 @@ window and at the first event that must stop it.
   including the SDK. It does not verify source attribution,
   native libraries or binary distribution rights.
 
+The `retroflux-libretro` development dependency brings in `retroflux-archive`.
+Its ZIP and 7z readers use `libbz2-rs-sys@0.2.8` (bzip2-1.0.6) via `bzip2`;
+`sevenz-rust2` also uses `ppmd-rust@1.6.0` (MIT-0 selected over CC0-1.0).
+These exact-version exceptions do not extend to the export. Recheck the
+license files and dependency paths on upgrades and preserve licenses and
+applicable notices in vendored sources.
+
 Install both tools before `mise run release:check`, which also needs trusted
 private inputs. A public check cannot establish frozen gameplay parity.
 

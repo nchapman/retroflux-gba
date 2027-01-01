@@ -6,7 +6,7 @@ A Game Boy Advance emulator written in Rust for Retroflux and other libretro fro
 
 ## Quick start
 
-1. Download the ZIP for your platform from [Releases](https://github.com/nchapman/retroflux-gba/releases).
+1. Download the [v0.4.0 ZIP](https://github.com/nchapman/retroflux-gba/releases/tag/v0.4.0) for your platform.
    Check it against `SHA256SUMS` before extracting. See [installation](RELEASE.md)
    for CPU and OS requirements.
 2. Load the extracted core library in your frontend. In RetroArch,
@@ -25,7 +25,7 @@ removal requires reloading the game.
 
 ### Saves and cartridge clock
 
-Use in-game saves to move from v0.1.0 to v0.3.0. [Save states](PLAN.md#lifecycle-gates)
+Use in-game saves to move from v0.1.0 to v0.4.0. [Save states](PLAN.md#lifecycle-gates)
 require the same cartridge, options and snapshot format (v4 since v0.2.0).
 Loading a state doesn't rewind save RAM or the cartridge clock. For deterministic
 replay, restore all three from the same checkpoint.
@@ -87,7 +87,7 @@ accuracy or cover clock-dependent gameplay. The earlier [F-Zero investigation](P
 does not exempt shared routes from audio comparison.
 
 The [machine](src/gba/mod.rs) uses [checked CPU decoders](src/arm/).
-`src/lib.rs` adapts it to the [Retroflux SDK](https://github.com/nchapman/retroflux-sdk/blob/89f5a67b81629aa1133f30fd260a24df1c7f2566/CORE_SDK.md),
+`src/lib.rs` adapts it to the [Retroflux SDK](https://github.com/nchapman/retroflux-sdk/blob/d8d51d9d1b6ef8e4c197e51a0093dd13b701de80/CORE_SDK.md),
 and `libretro/` exports the same implementation. Both use a fixed 240×160
 RGB565 display and the [shared low-pass filter](docs/quality.md#low-pass-comparison).
 Native hosts can pass `Load::content(Content::Bytes(&rom)).options(&choices)`

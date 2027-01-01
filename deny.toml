@@ -9,6 +9,9 @@ exceptions = [
     { crate = "retroflux-gba", allow = ["GPL-2.0-only"] },
     { crate = "retroflux-gba-libretro", allow = ["GPL-2.0-only"] },
     { crate = "triple_buffer", allow = ["MPL-2.0"] },
+    # Archive readers in development only; never part of the shipped cores.
+    { crate = "libbz2-rs-sys@0.2.8", allow = ["bzip2-1.0.6"] },
+    { crate = "ppmd-rust@1.6.0", allow = ["MIT-0"] },
 ]
 
 # tools/audit_export.py imposes a stricter policy on the shipped graph.
