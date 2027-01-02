@@ -1,5 +1,13 @@
 # Retroflux GBA changelog
 
+## 0.4.0 — 2027-01-01
+
+- Add a Linux ARM64 libretro build for glibc 2.28 or newer.
+- Reject incorrectly sized save RAM buffers without writing partial saves.
+- Check cartridge clock continuation across native and libretro restores.
+- Expand acceptance testing from 50 to 150 gameplay routes.
+- Update the SDK, Lab and release workflow to `d8d51d9`.
+
 ## 0.3.0 — 2026-12-29
 
 - Add Multiboot startup and correct BIOS bus values, IRQ returns, VRAM fetches and DMA timing.
